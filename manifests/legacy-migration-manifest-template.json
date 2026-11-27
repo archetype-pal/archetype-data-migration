@@ -129,7 +129,19 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "08_image_text",
+      "key": "08_texts",
+      "notes": "",
+      "rollback_reference": "",
+      "rows_imported": {},
+      "started_at": "",
+      "status": "pending",
+      "title": "Texts",
+      "validation_evidence": []
+    },
+    {
+      "accepted_warnings": [],
+      "finished_at": "",
+      "key": "09_image_text",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -141,7 +153,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "09_annotations",
+      "key": "10_annotations",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -153,7 +165,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "10_publications",
+      "key": "11_publications",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -165,7 +177,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "11_pages",
+      "key": "12_pages",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -177,7 +189,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "12_target_only",
+      "key": "13_target_only",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -189,7 +201,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "13_final_validation",
+      "key": "14_final_validation",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -201,7 +213,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "14_cutover",
+      "key": "15_cutover",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
