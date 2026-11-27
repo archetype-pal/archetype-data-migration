@@ -1407,3 +1407,16 @@ def test_audit_mapping_allows_new_target_ids_above_the_legacy_ids_only_when_aske
     assert audit_mapping(legacy, target, mapping).status == "warn"
     assert audit_mapping(legacy, target, replace(mapping, allow_new_target_ids=False)).status == "fail"
     assert audit_mapping(legacy, {1, 2, 3, 158}, mapping).status == "fail"
+
+
+def test_texts_and_their_item_part_links_are_audited_by_id():
+    mappings = {mapping.key: mapping for mapping in ENTITY_MAPPINGS}
+
+    assert (mappings["texts"].legacy_table, mappings["texts"].target_table) == ("digipal_text", "manuscripts_text")
+    assert (mappings["text_item_parts"].legacy_table, mappings["text_item_parts"].target_table) == (
+        "digipal_textitempart",
+        "manuscripts_textitempart",
+    )
+    assert mappings["texts"].strict_ids is True
+    assert mappings["text_item_parts"].strict_ids is True
+    assert "dating notes" in mappings["texts"].notes

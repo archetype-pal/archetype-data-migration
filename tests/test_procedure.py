@@ -82,3 +82,18 @@ def test_the_dates_phase_contract_follows_scribes_and_hands():
     )
     assert any("stored" in rule for rule in phases["03_core_vocabularies"].importer_contract)
     assert any("dates phase" in rule for rule in phases["05_manuscripts"].importer_contract)
+
+
+def test_the_texts_phase_contract_follows_the_dates_phase():
+    keys = [phase.key for phase in MIGRATION_PHASES]
+    texts = next(phase for phase in MIGRATION_PHASES if phase.key == "08_texts")
+
+    assert keys.index("08_texts") == keys.index("07_dates") + 1
+    assert set(texts.target_tables) >= {"manuscripts_text", "manuscripts_textitempart"}
+    assert set(texts.source_tables) >= {"digipal_text", "digipal_textitempart"}
+
+
+def test_the_texts_phase_contract_keeps_unread_text_dates_in_the_dating_notes():
+    texts = next(phase for phase in MIGRATION_PHASES if phase.key == "08_texts")
+
+    assert any('"Date in v2: <label>"' in rule and "dating notes" in rule for rule in texts.importer_contract)
