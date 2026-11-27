@@ -139,6 +139,7 @@ Expected result:
 - `symbols`: `ok`
 - `manuscripts`: `ok`
 - `scribes_hands`: `ok`
+- `dates`: `warn` when legacy date labels are undated or have no readable years; the warning lists them
 - `image_text`: `ok`
 - `annotations`: `ok`
 - `publications`: `ok`
