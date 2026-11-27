@@ -17,7 +17,7 @@ def test_render_procedure_markdown_contains_safety_gates_and_phases():
     assert "# Legacy Migration Operator Guide" in rendered
     assert "Read-only audit gate" in rendered
     assert "`00_preflight` Preflight" in rendered
-    assert "`09_annotations` Annotations And Graph Details" in rendered
+    assert "`10_annotations` Annotations And Graph Details" in rendered
     assert "manuscripts_msdescarea" in rendered
     assert "Target-Only Current Data" in rendered
     assert "No operator-created helper or backup tables remain" in rendered
@@ -32,13 +32,13 @@ def test_render_procedure_json_is_machine_readable():
     assert data["phases"][0]["key"] == "00_preflight"
     manuscripts_phase = next(phase for phase in data["phases"] if phase["key"] == "05_manuscripts")
     assert "manuscripts_msdescarea" in manuscripts_phase["target_tables"]
-    target_only_phase = next(phase for phase in data["phases"] if phase["key"] == "12_target_only")
+    target_only_phase = next(phase for phase in data["phases"] if phase["key"] == "13_target_only")
     assert "common_appsettings" in target_only_phase["target_tables"]
     assert "common_sitelabel" in target_only_phase["target_tables"]
     assert "pages_page" not in target_only_phase["target_tables"]
     assert "publications_event" in target_only_phase["target_tables"]
     assert "publications_partner" in target_only_phase["target_tables"]
-    pages_phase = next(phase for phase in data["phases"] if phase["key"] == "11_pages")
+    pages_phase = next(phase for phase in data["phases"] if phase["key"] == "12_pages")
     assert pages_phase["target_tables"] == ["pages_menuheading", "pages_page", "common_appsettings"]
     assert any(gate["key"] == "audit_gate" for gate in data["safety_gates"])
 
@@ -82,3 +82,18 @@ def test_the_dates_phase_contract_follows_scribes_and_hands():
     )
     assert any("stored" in rule for rule in phases["03_core_vocabularies"].importer_contract)
     assert any("dates phase" in rule for rule in phases["05_manuscripts"].importer_contract)
+
+
+def test_the_texts_phase_contract_follows_the_dates_phase():
+    keys = [phase.key for phase in MIGRATION_PHASES]
+    texts = next(phase for phase in MIGRATION_PHASES if phase.key == "08_texts")
+
+    assert keys.index("08_texts") == keys.index("07_dates") + 1
+    assert set(texts.target_tables) >= {"manuscripts_text", "manuscripts_textitempart"}
+    assert set(texts.source_tables) >= {"digipal_text", "digipal_textitempart"}
+
+
+def test_the_texts_phase_contract_keeps_unread_text_dates_in_the_dating_notes():
+    texts = next(phase for phase in MIGRATION_PHASES if phase.key == "08_texts")
+
+    assert any('"Date in v2: <label>"' in rule and "dating notes" in rule for rule in texts.importer_contract)
