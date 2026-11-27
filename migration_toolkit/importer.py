@@ -43,6 +43,7 @@ from migration_toolkit.backend_contract import (
     load_backend_contract,
 )
 from migration_toolkit.carousel import CarouselImagePathError, CarouselTitleError, carousel_image_path, carousel_title
+from migration_toolkit.dates import date_years
 from migration_toolkit.pages import (
     PagesConfig,
     PagesConfigError,
@@ -734,6 +735,13 @@ def expand_phases(phases: tuple[str, ...] | list[str]) -> tuple[str, ...]:
 def parse_date_weights(
     date_text: str | None, min_weight: Any = None, max_weight: Any = None, weight: Any = None
 ) -> tuple[int, int]:
+    if min_weight is not None and max_weight is not None:
+        return int(min_weight), int(max_weight)
+
+    read_years = date_years(date_text)
+    if read_years:
+        return read_years
+
     years = [int(value) for value in YEAR_RE.findall(date_text or "")]
     if years:
         return min(years), max(years)
