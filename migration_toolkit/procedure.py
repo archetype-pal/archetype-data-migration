@@ -401,7 +401,32 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Restore the target backup; the phase only fills empty fields, so it can run again after a fix.",
     ),
     MigrationPhase(
-        key="08_image_text",
+        key="08_texts",
+        title="Texts",
+        objective="Import legacy texts and the links that place them in item parts, with their text and copy dates.",
+        source_tables=("digipal_text", "digipal_textitempart", "digipal_date"),
+        target_tables=("manuscripts_text", "manuscripts_textitempart", "common_date"),
+        importer_contract=(
+            "Preserve ids for texts and text links.",
+            "Fill only empty fields and missing rows, so a second run writes nothing and the phase can fill a database "
+            "imported before.",
+            "Match or create the text date from the legacy free text date, and the copy date from the link's date, the "
+            "way the dates phase does; leave a date that is undated or has no readable years empty and count it in "
+            "the phase warnings.",
+            'Write the words of a text date left empty into the text\'s dating notes as "Date in v2: <label>", only '
+            "when the notes are empty; a copy date left empty has no notes to go to.",
+            "Skip, with a warning, a text whose id or name another target text already uses, a link whose id or item "
+            "part and text another link already uses, and a link whose item part is missing.",
+            "Reset the text and text link id sequences after inserting.",
+        ),
+        validation=(
+            "Audit mappings for texts and text links match accepted warnings.",
+            "A second run of the phase writes no rows.",
+        ),
+        rollback="Delete the text links, then the texts, or restore the target backup.",
+    ),
+    MigrationPhase(
+        key="09_image_text",
         title="Image Text",
         objective="Import non-empty transcription/translation XML as target image text rows.",
         source_tables=("digipal_text_textcontentxml",),
@@ -419,7 +444,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Delete image text rows imported by the phase or restore target backup.",
     ),
     MigrationPhase(
-        key="09_annotations",
+        key="10_annotations",
         title="Annotations And Graph Details",
         objective="Import image/text/editorial annotations and graph through tables after symbols, hands, and images.",
         source_tables=(
@@ -449,7 +474,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Delete graph through rows first, then graph rows for the phase, or restore target backup.",
     ),
     MigrationPhase(
-        key="10_publications",
+        key="11_publications",
         title="Publications And Carousel",
         objective="Import public CMS records represented in the current application.",
         source_tables=(
@@ -518,7 +543,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Delete publication keyword links, publications, and carousel rows for the phase or restore backup.",
     ),
     MigrationPhase(
-        key="11_pages",
+        key="12_pages",
         title="Pages And Menu Headings",
         objective="Map the legacy Mezzanine page tree onto current menu headings, pages, and menu-bar order.",
         source_tables=("pages_page", "pages_richtextpage"),
@@ -553,7 +578,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         "restore the target backup.",
     ),
     MigrationPhase(
-        key="12_target_only",
+        key="13_target_only",
         title="Target-Only Current Data",
         objective="Handle current-only tables without inventing unsupported legacy source mappings.",
         source_tables=("current-system sources only",),
@@ -586,7 +611,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Delete current-only rows created during the phase or restore target backup.",
     ),
     MigrationPhase(
-        key="13_final_validation",
+        key="14_final_validation",
         title="Final Validation",
         objective="Prove the imported target is internally consistent and application-ready.",
         source_tables=("all mapped legacy tables",),
@@ -606,7 +631,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Restore target backup if validation fails after import phases have committed.",
     ),
     MigrationPhase(
-        key="14_cutover",
+        key="15_cutover",
         title="Deployment Cutover",
         objective="Promote the validated target database as a deliberate deployment operation.",
         source_tables=("validated target database",),
