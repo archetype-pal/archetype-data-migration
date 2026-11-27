@@ -58,7 +58,7 @@ The current target is clearly a selective migration, not a full clone:
   `-1` item part and scribe. Symbol placeholders must be source-policy driven;
   the importer no longer assumes a hard-coded allograph character id.
 - `common_date` keeps legacy ids but also has target-only seed rows `1` to
-  `16`.
+  `16`. The dates phase adds dates read from free text after the legacy ids.
 - Some join tables were re-keyed in the target because they became explicit
   through-models or tagulous tables.
 
@@ -66,15 +66,16 @@ The current target is clearly a selective migration, not a full clone:
 
 | Legacy entity | Current entity | Migration status |
 | --- | --- | --- |
-| `digipal_date` | `common_date` | Id-preserved, with target-only seed dates `1` to `16`. |
+| `digipal_date` | `common_date` | Id-preserved, with target-only seed dates `1` to `16`. Keeps the years legacy stored; the label is read only when none are stored. The dates phase adds dates read from free text after the legacy ids. |
 | `digipal_place` | `common_place` | Id-preserved names. A place with the same name as an earlier one, ignoring case, is merged into it and listed in `source_profile.place_list`. Names are cut to 150 characters, so two names that are the same, ignoring case, in their first 150 characters but differ after them block the import. Types, regions, counties and coordinates are not imported. |
 | none | `common_editevent` | Target-only append-only edit log; do not import from legacy. |
 | `digipal_format` | `manuscripts_itemformat` | Direct/id-preserved. |
 | `digipal_source` | `manuscripts_bibliographicsource` | Direct/id-preserved. |
 | `digipal_repository` | `manuscripts_repository` | Id-preserved; `place_id` is the legacy place, through the merged place ids; type is still derived from the place name. Blank labels need explicit fallbacks. |
 | `digipal_currentitem` | `manuscripts_currentitem` | Id-preserved; shelfmarks/descriptions transformed. |
-| `digipal_historicalitem` | `manuscripts_historicalitem` | Id-preserved; language/hair/date lookups flattened. `type` must use current backend choices (`agreement`, `charter`, `letter`); unsupported legacy types such as Brieve, Settlement, and Notification block import until an explicit mapping or source correction is approved. |
+| `digipal_historicalitem` | `manuscripts_historicalitem` | Id-preserved; language/hair lookups flattened; the date and dating notes come from the dates phase. `type` must use current backend choices (`agreement`, `charter`, `letter`); unsupported legacy types such as Brieve, Settlement, and Notification block import until an explicit mapping or source correction is approved. |
 | target date metadata | `manuscripts_historicalitemdateassessment` | Target-only derived metadata, currently 22 rows. |
+| `digipal_dateevidence` item rows plus `digipal_historicalitemdate` | `manuscripts_historicalitemprobabledate` | Dates phase, fill only. An item's date is its first firm evidence date, else the legacy free text date, else its first linked date that is neither doubtful nor an addition. Its other evidence dates and linked dates that are not additions become probable dates; evidence texts, flags and additions go into its dating notes. |
 | `digipal_description` | `manuscripts_historicalitemdescription` | Id-preserved; `description` becomes `content`. |
 | `digipal_cataloguenumber` | `manuscripts_cataloguenumber` | Id-preserved; `source_id` becomes `catalogue_id`. |
 | `digipal_itemorigin` | `manuscripts_historicalitemorigin` | Id-preserved; `place_id` is the legacy place through the merged place ids, or the place with the institution's name; evidence and dubitable kept. Origins of one historical item that land on the same place are merged into the lowest id, which joins their distinct evidence and is dubitable when any of them was; the dry run lists the merged ids. An origin with neither a place nor an institution blocks the import. |
@@ -83,9 +84,10 @@ The current target is clearly a selective migration, not a full clone:
 | `digipal_image` | `manuscripts_itemimage` | Id-preserved; image path/IIIF fields transformed. |
 | Non-empty `digipal_text_textcontentxml` | `manuscripts_imagetext` | Content-preserved; ids not preserved. Empty XML rows are excluded. Current review fields are target-side additions. Backend migration `0024_remove_imagetext_content_dpt_legacy` removed the temporary retention column. |
 | none | `manuscripts_statustransition` | Target-only image-text review workflow log; do not import from legacy. |
-| `digipal_scribe` | `scribes_scribe` | Id-preserved; target has synthetic `-1`. `scriptorium_id` is the place with the legacy scriptorium's name; a scriptorium with no such place is added to the place list. |
+| `digipal_scribe` | `scribes_scribe` | Id-preserved; target has synthetic `-1`. `scriptorium_id` is the place with the legacy scriptorium's name; a scriptorium with no such place is added to the place list. | The dates phase sets `period_id` from the legacy free text date; undated or unreadable text goes to the dating notes.
 | `digipal_script` | `scribes_script` | Direct/id-preserved; currently zero rows. |
 | `digipal_hand` | `scribes_hand` | Id-preserved; legacy labels collapse into the target name. Display notes, internal notes and comments become one `scribes_handdescription` row with no source. `place_id` is the legacy assigned place, through the merged place ids. `display_order` is the hand's position in its item part, by legacy `num`, then name ignoring case, then id. |
+| `digipal_dateevidence` hand rows plus `digipal_reference` | `scribes_handprobabledate` | Dates phase, fill only. The hand date stays as copied; evidence dates other than it become probable dates, and every row's date, sources and evidence go into the hand's dating notes. |
 | `digipal_hand_images` | `scribes_hand_item_part_images` | Direct/id-preserved. |
 | `digipal_character` | `symbols_structure_character` | Id-preserved; `type` comes from `digipal_character.ontograph_id → digipal_ontograph.ontograph_type_id → digipal_ontographtype.name`, not from character form or ontograph name. |
 | `digipal_allograph` | `symbols_structure_allograph` | Id-preserved. Synthetic placeholders require an explicit source policy. |
