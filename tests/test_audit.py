@@ -12,6 +12,7 @@ from migration_toolkit.audit import (
     IdComparison,
     MappingResult,
     PublicationAuthorPolicy,
+    audit_mapping,
     build_value_audit_coverage,
     check_carousel_image_paths,
     check_carousel_titles,
@@ -1239,6 +1240,32 @@ def test_origin_mapping_counts_one_origin_per_historical_item_and_place():
     assert mapping.legacy_ids_sql is not None
     assert "GROUP BY origins.historical_item_id, origins.place_id" in mapping.legacy_count_sql
     assert "SELECT min(origins.id)" in mapping.legacy_ids_sql
+
+
+def test_hand_description_mapping_compares_legacy_and_target_ids(monkeypatch):
+    mapping = next(mapping for mapping in ENTITY_MAPPINGS if mapping.key == "hand_descriptions")
+    ids = {"legacy": {12, 1547, 1805}, "target": {3, 12, 1805}}
+    monkeypatch.setattr("migration_toolkit.audit._scalar", lambda conn, _query: len(ids[conn]))
+    monkeypatch.setattr("migration_toolkit.audit._id_set", lambda conn, _query: ids[conn])
+
+    result = audit_mapping("legacy", "target", mapping)
+
+    assert (mapping.legacy_table, mapping.target_table, mapping.category) == (
+        "digipal_handdescription",
+        "scribes_handdescription",
+        "scribes",
+    )
+    assert mapping.strict_ids is True
+    assert result.status == "fail"
+    assert result.id_comparison.missing_sample == [1547]
+    assert result.id_comparison.extra_sample == [3]
+
+
+def test_hands_mapping_says_the_hand_notes_go_to_the_internal_note():
+    mapping = next(mapping for mapping in ENTITY_MAPPINGS if mapping.key == "hands")
+
+    assert "staff only internal note" in mapping.notes
+    assert "one hand description" not in mapping.notes
 
 
 def test_institution_places_come_from_scriptoria_and_origins_without_a_place():

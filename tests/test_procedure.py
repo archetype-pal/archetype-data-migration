@@ -42,6 +42,18 @@ def test_render_procedure_json_is_machine_readable():
     assert any(gate["key"] == "audit_gate" for gate in data["safety_gates"])
 
 
+def test_hand_descriptions_phase_follows_scribes_and_hands():
+    keys = [phase.key for phase in MIGRATION_PHASES]
+    phases = {phase.key: phase for phase in MIGRATION_PHASES}
+
+    assert keys[keys.index("06_scribes_hands") + 1] == "07_hand_descriptions"
+    assert "scribes_handdescription" not in phases["06_scribes_hands"].target_tables
+    assert phases["07_hand_descriptions"].source_tables == ("digipal_handdescription", "digipal_hand", "digipal_source")
+    assert phases["07_hand_descriptions"].target_tables == ("scribes_handdescription", "scribes_hand")
+    assert any("internal_note" in line for line in phases["07_hand_descriptions"].importer_contract)
+    assert "`07_hand_descriptions` Hand Descriptions And Notes" in render_procedure_markdown()
+
+
 def test_manifest_template_tracks_every_phase_and_gate_policy():
     template = build_manifest_template()
     phase_keys = [phase["key"] for phase in template["phases"]]
