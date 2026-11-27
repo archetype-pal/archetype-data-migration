@@ -1,12 +1,29 @@
 import pytest
 
+from migration_toolkit.backend_contract import BackendContract
 from migration_toolkit.hand_descriptions import (
+    TargetHandDescription,
+    TargetHandDescriptions,
     convert_markup,
     convert_markup_with_report,
     description_content,
     hand_internal_note,
     old_hand_description,
+    plan_hand_description_writes,
+    plan_hand_descriptions,
     record_route,
+)
+from migration_toolkit.importer import (
+    PHASE_IMPORTERS,
+    PHASE_ORDER,
+    PHASE_TARGET_TABLES,
+    REQUIRED_LEGACY_TABLES,
+    SOURCE_COUNT_SQL,
+    ImportContext,
+    ImportOptions,
+    hand_descriptions_plan_warnings,
+    import_hand_descriptions,
+    legacy_hand_descriptions_plan,
 )
 
 
@@ -159,3 +176,263 @@ def test_old_hand_description_matches_what_the_previous_importer_wrote():
 
     assert old_hand_description(row) == "Upright\n\nChecked"
     assert old_hand_description({"display_note": " ", "internal_note": None, "comments": None}) == ""
+
+
+def _description(row_id, hand_id, source_id, description, label=None):
+    return {"id": row_id, "hand_id": hand_id, "source_id": source_id, "label": label, "description": description}
+
+
+def _hand(hand_id, display_note=None, internal_note=None, comments=None):
+    return {"id": hand_id, "display_note": display_note, "internal_note": internal_note, "comments": comments}
+
+
+def _apply(target, writes):
+    for description_id in writes.removed:
+        del target.descriptions[description_id]
+    for description_id, hand_id, source_id, content in writes.new_descriptions:
+        target.descriptions[description_id] = TargetHandDescription(hand_id, source_id, content)
+    target.internal_notes.update(writes.internal_notes)
+
+
+def test_plan_hand_descriptions_converts_content_and_keeps_ids_hands_and_sources():
+    plan = plan_hand_descriptions(
+        [
+            _description(1808, 299, 7, '<p><span data-dpt="foreign">pace</span></p>', label="EM Hand: 1"),
+            _description(12, 5, None, '<span data-dpt="stint">Main</span>'),
+        ],
+        [_hand(299, comments=" Ker 35 "), _hand(5), _hand(6, internal_note="CHECK", display_note="Shown")],
+    )
+
+    assert [(row.id, row.hand_id, row.source_id, row.content) for row in plan.descriptions] == [
+        (12, 5, None, "Main"),
+        (1808, 299, 7, "<p><strong>EM Hand: 1</strong></p><p><em>pace</em></p>"),
+    ]
+    assert [(note.hand_id, note.internal_note, note.old_description) for note in plan.notes] == [
+        (6, "[Display note] Shown\n\n[Internal note] CHECK", "Shown\n\nCHECK"),
+        (299, "[Comments] Ker 35", "Ker 35"),
+    ]
+    assert dict(plan.unknown_markup) == {"span stint": 1}
+
+
+def test_plan_hand_description_writes_fills_a_fresh_target():
+    plan = plan_hand_descriptions(
+        [_description(12, 5, 11, "Stokes text"), _description(13, 6, None, "No source")],
+        [_hand(5, comments="Working note"), _hand(6)],
+    )
+    target = TargetHandDescriptions(internal_notes={5: "", 6: ""}, sources={11}, descriptions={})
+
+    writes = plan_hand_description_writes(plan, target)
+
+    assert writes.removed == []
+    assert writes.new_descriptions == [(12, 5, 11, "Stokes text"), (13, 6, None, "No source")]
+    assert writes.internal_notes == {5: "[Comments] Working note"}
+    assert set(writes.skipped.values()) == {0}
+
+
+def test_plan_hand_description_writes_replaces_old_note_rows_on_a_database_imported_before():
+    plan = plan_hand_descriptions(
+        [
+            _description(1, 5, 11, "Stokes on hand 5"),
+            _description(2, 6, 11, "Stokes on hand 6"),
+            _description(3, 7, 11, "Stokes on hand 7"),
+        ],
+        [
+            _hand(5, display_note="Upright", internal_note=" Checked "),
+            _hand(6, comments="Edited later"),
+            _hand(7, comments="Ker 12"),
+        ],
+    )
+    target = TargetHandDescriptions(
+        internal_notes={5: "", 6: "", 7: "", 8: ""},
+        sources={11},
+        descriptions={
+            1: TargetHandDescription(5, None, "Upright\n\nChecked"),
+            2: TargetHandDescription(8, None, "<p></p>"),
+            4: TargetHandDescription(6, None, "Edited later, and cleaned up"),
+            9: TargetHandDescription(7, None, "Ker 12"),
+        },
+    )
+
+    writes = plan_hand_description_writes(plan, target)
+
+    assert writes.removed == [1, 9]
+    assert writes.new_descriptions == [(1, 5, 11, "Stokes on hand 5"), (3, 7, 11, "Stokes on hand 7")]
+    assert writes.internal_notes == {
+        5: "[Display note] Upright\n\n[Internal note] Checked",
+        6: "[Comments] Edited later",
+        7: "[Comments] Ker 12",
+    }
+    assert writes.skipped["descriptions"] == 1
+
+
+def test_plan_hand_description_writes_writes_nothing_on_a_second_run():
+    plan = plan_hand_descriptions(
+        [_description(1, 5, 11, "Stokes on hand 5"), _description(3, 7, None, "No source")],
+        [_hand(5, display_note="Upright"), _hand(7, comments="Ker 12")],
+    )
+    target = TargetHandDescriptions(
+        internal_notes={5: "", 7: ""},
+        sources={11},
+        descriptions={1: TargetHandDescription(5, None, "Upright"), 2: TargetHandDescription(7, None, "Ker 12")},
+    )
+    _apply(target, plan_hand_description_writes(plan, target))
+    target.descriptions[3] = TargetHandDescription(7, None, "No source, edited in the backoffice")
+
+    writes = plan_hand_description_writes(plan, target)
+
+    assert (writes.removed, writes.new_descriptions, writes.internal_notes) == ([], [], {})
+    assert set(writes.skipped.values()) == {0}
+
+
+def test_plan_hand_description_writes_keeps_old_rows_when_the_internal_note_has_other_text():
+    plan = plan_hand_descriptions([], [_hand(5, comments="Working note")])
+    target = TargetHandDescriptions(
+        internal_notes={5: "Typed by an editor"},
+        sources=set(),
+        descriptions={40: TargetHandDescription(5, None, "Working note")},
+    )
+
+    writes = plan_hand_description_writes(plan, target)
+
+    assert (writes.removed, writes.internal_notes) == ([], {})
+    assert writes.skipped["old descriptions"] == 1
+
+
+def test_plan_hand_description_writes_skips_rows_whose_hand_or_source_is_missing():
+    plan = plan_hand_descriptions(
+        [
+            _description(1, 5, 99, "Unknown source"),
+            _description(2, 6, 11, "Missing hand"),
+            _description(3, None, 11, "No hand"),
+        ],
+        [_hand(6, comments="Missing hand note")],
+    )
+    target = TargetHandDescriptions(internal_notes={5: ""}, sources={11}, descriptions={})
+
+    writes = plan_hand_description_writes(plan, target)
+
+    assert (writes.new_descriptions, writes.internal_notes) == ([], {})
+    assert writes.skipped == {"old descriptions": 0, "descriptions": 0, "hands": 2, "sources": 1, "notes": 1}
+
+
+class _RecordingCursor:
+    def __init__(self, statements):
+        self.statements = statements
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def executemany(self, query, params):
+        words = query.split()
+        self.statements.append((words[0], words[1] if words[0] == "UPDATE" else words[2], list(params)))
+
+
+class _RecordingConnection:
+    def __init__(self):
+        self.statements = []
+
+    def cursor(self):
+        return _RecordingCursor(self.statements)
+
+
+def _context(target_conn, legacy_conn=None):
+    return ImportContext(
+        legacy_conn=legacy_conn,
+        target_conn=target_conn,
+        options=ImportOptions(),
+        backend_contract=BackendContract(
+            historical_item_type_labels=("Charter",),
+            historical_item_type_values=frozenset({"charter"}),
+            source="test",
+        ),
+    )
+
+
+def test_import_hand_descriptions_deletes_inserts_and_fills_in_that_order(monkeypatch):
+    target_rows = {
+        "FROM scribes_hand": [{"id": 5, "internal_note": ""}, {"id": 6, "internal_note": "Typed by an editor"}],
+        "FROM manuscripts_bibliographicsource": [{"id": 11}],
+        "FROM scribes_handdescription": [
+            {"id": 1, "hand_id": 5, "source_id": None, "content": "Upright"},
+            {"id": 2, "hand_id": 6, "source_id": None, "content": "Ker 12"},
+            {"id": 3, "hand_id": 6, "source_id": 11, "content": "Another hand's text"},
+        ],
+    }
+    reset_tables = []
+
+    def fake_fetch_rows(_conn, query, _params=None):
+        return target_rows[next(marker for marker in target_rows if query.endswith(marker))]
+
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", fake_fetch_rows)
+    monkeypatch.setattr("migration_toolkit.importer.reset_sequences", lambda _conn, tables: reset_tables.append(tables))
+    connection = _RecordingConnection()
+    ctx = _context(connection)
+    ctx.hand_descriptions_plan = plan_hand_descriptions(
+        [_description(1, 5, 11, "Stokes on hand 5"), _description(3, 5, 11, "Clashes with hand 6's row")],
+        [_hand(5, display_note="Upright"), _hand(6, comments="Ker 12"), _hand(7, comments="No such hand")],
+    )
+
+    counts = import_hand_descriptions(ctx)
+
+    assert connection.statements == [
+        ("DELETE", "scribes_handdescription", [(1,)]),
+        ("INSERT", "scribes_handdescription", [(1, 5, 11, "Stokes on hand 5")]),
+        ("UPDATE", "scribes_hand", [("[Display note] Upright", 5)]),
+    ]
+    assert reset_tables == [("scribes_handdescription",)]
+    assert counts == {"scribes_handdescription": 1, "scribes_hand": 1}
+    assert ctx.phase_warnings == [
+        "Hand descriptions phase removed 1 old hand descriptions that held the hand notes; those notes are now in "
+        "the hand's internal note.",
+        "Hand descriptions phase kept 1 old hand descriptions that hold the hand notes, because the hand's internal "
+        "note already has other text.",
+        "Hand descriptions phase skipped 1 descriptions whose id another hand's description uses.",
+        "Hand descriptions phase skipped 1 hand notes whose hand is not in the target database.",
+    ]
+
+
+def test_legacy_hand_descriptions_plan_reads_descriptions_and_hand_notes(monkeypatch):
+    queries = []
+
+    def fake_fetch_rows(_conn, query, _params=None):
+        queries.append(query)
+        if "FROM digipal_handdescription" in query:
+            return [_description(12, 5, 11, "Text", label="Main text")]
+        return [_hand(5, internal_note="FIX")]
+
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", fake_fetch_rows)
+
+    plan = legacy_hand_descriptions_plan(None)
+
+    assert [row.content for row in plan.descriptions] == ["<p><strong>Main text</strong></p>Text"]
+    assert [note.internal_note for note in plan.notes] == ["[Internal note] FIX"]
+    assert "label" in queries[0] and "source_id" in queries[0]
+    assert "display_note" in queries[1] and "comments" in queries[1]
+
+
+def test_hand_descriptions_plan_warnings_report_markup_without_a_rule():
+    plan = plan_hand_descriptions(
+        [_description(1, 5, None, '<span data-dpt="stint">a</span><span data-dpt="stint">b</span><font>c</font>')],
+        [],
+    )
+
+    assert hand_descriptions_plan_warnings(plan) == [
+        "Hand descriptions phase found 3 v2 markup elements without a conversion rule; their text is kept and "
+        "their tags are dropped: font (1); span stint (2)"
+    ]
+    assert hand_descriptions_plan_warnings(plan_hand_descriptions([], [])) == []
+
+
+def test_hand_descriptions_phase_runs_after_hands_and_can_fill_a_database_imported_before():
+    assert PHASE_ORDER[PHASE_ORDER.index("scribes_hands") + 1] == "hand_descriptions"
+    assert PHASE_TARGET_TABLES["hand_descriptions"] == ()
+    assert PHASE_IMPORTERS["hand_descriptions"] is import_hand_descriptions
+    assert "digipal_handdescription" in REQUIRED_LEGACY_TABLES
+    assert SOURCE_COUNT_SQL["hand_descriptions"]["scribes_handdescription"] == (
+        "SELECT count(*) FROM digipal_handdescription"
+    )
+    assert "internal_note" in SOURCE_COUNT_SQL["hand_descriptions"]["scribes_hand"]
+    assert "scribes_handdescription" not in SOURCE_COUNT_SQL["scribes_hands"]
