@@ -623,8 +623,20 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         category="scribes",
         strategy="id-preserved transformed fields",
         notes=(
-            "Legacy labels collapse into the target name; display notes, internal notes and comments become one "
-            "hand description; the assigned place becomes the hand's place."
+            "Legacy labels collapse into the target name; display notes, internal notes and comments become the "
+            "hand's staff only internal note, each with its prefix; the assigned place becomes the hand's place."
+        ),
+    ),
+    EntityMapping(
+        key="hand_descriptions",
+        title="Hand descriptions",
+        legacy_table="digipal_handdescription",
+        target_table="scribes_handdescription",
+        category="scribes",
+        strategy="id-preserved transformed content",
+        notes=(
+            "Sourced legacy hand descriptions keep their ids, hands and sources; v2 markup becomes plain HTML and a "
+            "legacy label goes on top of the content. Hand notes never become descriptions."
         ),
     ),
     EntityMapping(
