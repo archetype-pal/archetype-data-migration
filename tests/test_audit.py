@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from commands.audit_legacy_migration import main as audit_main
 from migration_toolkit.audit import (
     ENTITY_MAPPINGS,
@@ -9,9 +11,11 @@ from migration_toolkit.audit import (
     PUBLICATION_AUTHOR_POLICY_USERNAME_FALLBACK,
     AuditReport,
     CheckResult,
+    EntityMapping,
     IdComparison,
     MappingResult,
     PublicationAuthorPolicy,
+    audit_mapping,
     build_value_audit_coverage,
     check_carousel_image_paths,
     check_carousel_titles,
@@ -1365,3 +1369,41 @@ def test_audit_cli_accepts_publication_author_fallback_policy(monkeypatch, tmp_p
         == 0
     )
     assert '"status": "ok"' in output_path.read_text(encoding="utf-8")
+
+
+def test_dates_phase_tables_are_audited_with_counts_that_differ_by_design():
+    mappings = {mapping.key: mapping for mapping in ENTITY_MAPPINGS}
+
+    assert mappings["historical_item_probable_dates"].target_table == "manuscripts_historicalitemprobabledate"
+    assert mappings["hand_probable_dates"].target_table == "scribes_handprobabledate"
+    assert mappings["scribe_probable_dates"].target_table == "scribes_scribeprobabledate"
+    assert mappings["scribe_probable_dates"].legacy_table is None
+    for key in ("historical_item_probable_dates", "hand_probable_dates"):
+        assert mappings[key].compare_counts is False
+        assert mappings[key].strict_ids is False
+    assert "digipal_historicalitemdate" in str(mappings["historical_item_probable_dates"].legacy_count_sql)
+    assert mappings["dates"].allow_new_target_ids is True
+
+
+def _audit_ids(monkeypatch, legacy_ids, target_ids):
+    monkeypatch.setattr("migration_toolkit.audit._scalar", lambda conn, _query: len(conn))
+    monkeypatch.setattr("migration_toolkit.audit._id_set", lambda conn, _query: set(conn))
+    return legacy_ids, target_ids
+
+
+def test_audit_mapping_allows_new_target_ids_above_the_legacy_ids_only_when_asked(monkeypatch):
+    legacy, target = _audit_ids(monkeypatch, {1, 2, 158}, {1, 2, 158, 159, 160})
+    mapping = EntityMapping(
+        key="dates",
+        title="Dates",
+        legacy_table="digipal_date",
+        target_table="common_date",
+        category="common",
+        strategy="test",
+        notes="",
+        allow_new_target_ids=True,
+    )
+
+    assert audit_mapping(legacy, target, mapping).status == "warn"
+    assert audit_mapping(legacy, target, replace(mapping, allow_new_target_ids=False)).status == "fail"
+    assert audit_mapping(legacy, {1, 2, 3, 158}, mapping).status == "fail"

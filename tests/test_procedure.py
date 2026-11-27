@@ -1,6 +1,7 @@
 import json
 
 from commands.legacy_migration_procedure import main as procedure_main
+from migration_toolkit.importer import PHASE_ORDER
 from migration_toolkit.procedure import (
     MIGRATION_PHASES,
     SAFETY_GATES,
@@ -61,3 +62,23 @@ def test_procedure_cli_writes_guide_and_manifest(tmp_path):
     assert guide_path.read_text(encoding="utf-8").startswith("# Legacy Migration Operator Guide")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["phases"][0]["key"] == "00_preflight"
+
+
+def test_every_importer_phase_has_a_procedure_phase_in_the_same_order():
+    procedure_phases = [phase.key.split("_", 1)[1] for phase in MIGRATION_PHASES]
+
+    assert [phase for phase in procedure_phases if phase in PHASE_ORDER] == list(PHASE_ORDER)
+
+
+def test_the_dates_phase_contract_follows_scribes_and_hands():
+    phases = {phase.key: phase for phase in MIGRATION_PHASES}
+
+    assert [phase.key for phase in MIGRATION_PHASES].index("07_dates") == 7
+    assert {"manuscripts_historicalitemprobabledate", "scribes_handprobabledate"} <= set(
+        phases["07_dates"].target_tables
+    )
+    assert {"digipal_dateevidence", "digipal_historicalitemdate", "digipal_scribe"} <= set(
+        phases["07_dates"].source_tables
+    )
+    assert any("stored" in rule for rule in phases["03_core_vocabularies"].importer_contract)
+    assert any("dates phase" in rule for rule in phases["05_manuscripts"].importer_contract)
