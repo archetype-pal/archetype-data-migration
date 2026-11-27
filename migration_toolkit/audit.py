@@ -313,6 +313,7 @@ class EntityMapping:
     compare_counts: bool = True
     allowed_extra_target_ids: frozenset[int] = field(default_factory=frozenset)
     allowed_missing_target_ids: frozenset[int] = field(default_factory=frozenset)
+    allow_new_target_ids: bool = False
 
 
 @dataclass(frozen=True)
@@ -389,8 +390,12 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         target_table="common_date",
         category="common",
         strategy="id-preserved with target-only date seeds",
-        notes="Legacy sortable dates map to common.Date. Target ids 1-16 are newer target-only date seeds.",
+        notes=(
+            "Legacy sortable dates map to common.Date with the years legacy stored. Target ids 1-16 are newer "
+            "target-only date seeds. The dates phase adds dates read from free text after the legacy ids."
+        ),
         allowed_extra_target_ids=frozenset(range(1, 17)),
+        allow_new_target_ids=True,
     ),
     EntityMapping(
         key="places",
@@ -490,8 +495,9 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         category="manuscripts",
         strategy="id-preserved transformed lookups",
         notes=(
-            "Legacy type/language/hair/date lookup data is flattened into target fields; the post-import audit "
-            "checks HistoricalItem.type values against current backend choices by id."
+            "Legacy type/language/hair lookup data is flattened into target fields; the post-import audit "
+            "checks HistoricalItem.type values against current backend choices by id. The dates phase fills the "
+            "date and dating notes."
         ),
     ),
     EntityMapping(
@@ -597,14 +603,46 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         legacy_count_sql="SELECT 0",
     ),
     EntityMapping(
+        key="historical_item_probable_dates",
+        title="Historical item probable dates",
+        legacy_table="digipal_historicalitemdate",
+        target_table="manuscripts_historicalitemprobabledate",
+        category="manuscripts",
+        strategy="dates phase: other item evidence dates and linked dates that are not additions",
+        notes=(
+            "The legacy count is every item evidence row and every linked item date that is not an addition. The "
+            "item's own date, repeats, and undated or unreadable labels are left out, so counts differ."
+        ),
+        strict_ids=False,
+        legacy_count_sql=(
+            "SELECT (SELECT count(*) FROM digipal_dateevidence WHERE historical_item_id IS NOT NULL) "
+            "+ (SELECT count(*) FROM digipal_historicalitemdate WHERE addition IS NOT TRUE)"
+        ),
+        compare_counts=False,
+    ),
+    EntityMapping(
         key="scribes",
         title="Scribes",
         legacy_table="digipal_scribe",
         target_table="scribes_scribe",
         category="scribes",
         strategy="id-preserved with placeholder",
-        notes="The target has a synthetic -1 scribe for unmapped/unknown data.",
+        notes=(
+            "The target has a synthetic -1 scribe for unmapped/unknown data. The dates phase sets the period from "
+            "the legacy free text date, or keeps that text in the dating notes."
+        ),
         allowed_extra_target_ids=frozenset({-1}),
+    ),
+    EntityMapping(
+        key="scribe_probable_dates",
+        title="Scribe probable dates",
+        legacy_table=None,
+        target_table="scribes_scribeprobabledate",
+        category="scribes",
+        strategy="target-only backoffice data",
+        notes="Legacy scribes have only a free text date, which becomes the period; probable dates are added later.",
+        strict_ids=False,
+        legacy_count_sql="SELECT 0",
     ),
     EntityMapping(
         key="scripts",
@@ -624,8 +662,24 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         strategy="id-preserved transformed fields",
         notes=(
             "Legacy labels collapse into the target name; display notes, internal notes and comments become one "
-            "hand description; the assigned place becomes the hand's place."
+            "hand description; the assigned place becomes the hand's place. The dates phase fills the dating notes "
+            "from the hand's date evidence."
         ),
+    ),
+    EntityMapping(
+        key="hand_probable_dates",
+        title="Hand probable dates",
+        legacy_table="digipal_dateevidence",
+        target_table="scribes_handprobabledate",
+        category="scribes",
+        strategy="dates phase: hand evidence dates other than the hand's date",
+        notes=(
+            "The legacy count is every hand evidence row. Rows with the hand's own date, repeats, and undated or "
+            "unreadable labels are left out and only reach the dating notes, so counts differ."
+        ),
+        strict_ids=False,
+        legacy_count_sql="SELECT count(*) FROM digipal_dateevidence WHERE hand_id IS NOT NULL",
+        compare_counts=False,
     ),
     EntityMapping(
         key="hand_images",
@@ -1149,10 +1203,13 @@ def audit_mapping(legacy_conn: Connection[Any], target_conn: Connection[Any], ma
             raise LegacyMigrationAuditError(f"{mapping.key} asks for id comparison but has no legacy table/sql")
         legacy_ids = _id_set(legacy_conn, mapping.legacy_ids_sql or _ids_sql(mapping.legacy_table or ""))
         target_ids = _id_set(target_conn, mapping.target_ids_sql or _ids_sql(mapping.target_table))
+        allowed_extra = set(mapping.allowed_extra_target_ids)
+        if mapping.allow_new_target_ids:
+            allowed_extra |= {target_id for target_id in target_ids if target_id > max(legacy_ids, default=0)}
         comparison = compare_id_sets(
             legacy_ids,
             target_ids,
-            allowed_extra_target_ids=mapping.allowed_extra_target_ids,
+            allowed_extra_target_ids=allowed_extra,
             allowed_missing_target_ids=mapping.allowed_missing_target_ids,
         )
 
