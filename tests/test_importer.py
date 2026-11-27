@@ -199,9 +199,17 @@ def test_image_text_import_sql_matches_backend_0024_schema():
     assert "review_assignee_id" in insert_sql
 
 
-def test_parse_date_weights_prefers_years_from_date_text():
+def test_parse_date_weights_keeps_the_stored_years_over_the_label():
+    assert parse_date_weights("Ca 1075", min_weight=1070.0, max_weight=1080.0, weight=1075.0) == (1070, 1080)
+    assert parse_date_weights("24 May 1153 X 1159", min_weight=1153, max_weight=1160) == (1153, 1160)
+
+
+def test_parse_date_weights_reads_the_label_when_no_years_are_stored():
     assert parse_date_weights("24 May 1153 X 1159") == (1153, 1159)
+    assert parse_date_weights("Ca 1075", weight=1075.0) == (1070, 1080)
+    assert parse_date_weights("mid-thirteenth century", weight=0) == (1233, 1266)
     assert parse_date_weights("X 8 March 1185") == (1185, 1185)
+    assert parse_date_weights("Ca 1075", min_weight=1070.0) == (1070, 1080)
 
 
 def test_parse_date_weights_falls_back_to_legacy_weights():
@@ -506,6 +514,46 @@ def test_import_core_vocabularies_imports_places_and_merges_case_duplicates(monk
     assert "common_place" in PHASE_TARGET_TABLES["core_vocabularies"]
     assert "common_place" in TARGET_DOMAIN_TABLES
     assert "common_place" in REQUIRED_TARGET_TABLES
+
+
+def test_import_core_vocabularies_keeps_the_stored_years_of_each_date(monkeypatch):
+    def fake_fetch_rows(_conn, query, _params=None):
+        if "FROM digipal_date" in query:
+            return [
+                {"id": 1, "date": "Ca 1075", "min_weight": 1070.0, "max_weight": 1080.0, "weight": 1075.0},
+                {"id": 2, "date": "DELETED - REUSE SLOT!", "min_weight": None, "max_weight": None, "weight": 910.0},
+                {"id": 3, "date": "Saec. xi1", "min_weight": None, "max_weight": None, "weight": 1025.0},
+            ]
+        return []
+
+    inserted = {}
+
+    def fake_insert_rows(_conn, query, rows):
+        table = query.split("INSERT INTO ", 1)[1].split()[0]
+        inserted[table] = list(rows)
+        return len(inserted[table])
+
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", fake_fetch_rows)
+    monkeypatch.setattr("migration_toolkit.importer.insert_rows", fake_insert_rows)
+
+    import_core_vocabularies(
+        ImportContext(
+            legacy_conn=None,
+            target_conn=None,
+            options=ImportOptions(),
+            backend_contract=BackendContract(
+                historical_item_type_labels=("Charter",),
+                historical_item_type_values=frozenset({"charter"}),
+                source="test",
+            ),
+        )
+    )
+
+    assert inserted["common_date"] == [
+        {"id": 1, "date": "Ca 1075", "min_weight": 1070, "max_weight": 1080},
+        {"id": 2, "date": "DELETED - REUSE SLOT!", "min_weight": 910, "max_weight": 910},
+        {"id": 3, "date": "Saec. xi1", "min_weight": 1000, "max_weight": 1050},
+    ]
 
 
 def test_import_core_vocabularies_links_repositories_to_their_kept_place(monkeypatch):
