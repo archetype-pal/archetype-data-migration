@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import csv
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html import unescape as html_unescape
@@ -43,7 +44,17 @@ from migration_toolkit.backend_contract import (
     load_backend_contract,
 )
 from migration_toolkit.carousel import CarouselImagePathError, CarouselTitleError, carousel_image_path, carousel_title
-from migration_toolkit.dates import date_years
+from migration_toolkit.dates import (
+    Current,
+    DatesPlan,
+    DateWrites,
+    LegacyDate,
+    TargetDates,
+    date_years,
+    plan_date_writes,
+    plan_dates,
+    ref_label,
+)
 from migration_toolkit.pages import (
     PagesConfig,
     PagesConfigError,
@@ -236,6 +247,7 @@ PHASE_ORDER: tuple[str, ...] = (
     "symbols",
     "manuscripts",
     "scribes_hands",
+    "dates",
     "image_text",
     "annotations",
     "publications",
@@ -277,6 +289,7 @@ REQUIRED_LEGACY_TABLES: set[str] = {
     "digipal_hand_images",
     "digipal_hair",
     "digipal_historicalitem",
+    "digipal_historicalitemdate",
     "digipal_historicalitemtype",
     "digipal_idiograph",
     "digipal_image",
@@ -288,7 +301,9 @@ REQUIRED_LEGACY_TABLES: set[str] = {
     "digipal_ontograph",
     "digipal_ontographtype",
     "digipal_place",
+    "digipal_reference",
     "digipal_repository",
+    "digipal_scribe",
     "digipal_script",
     "digipal_source",
     "digipal_text_textcontent",
@@ -315,6 +330,7 @@ REQUIRED_TARGET_TABLES: set[str] = {
     "manuscripts_historicalitem",
     "manuscripts_historicalitemdescription",
     "manuscripts_historicalitemorigin",
+    "manuscripts_historicalitemprobabledate",
     "manuscripts_imagetext",
     "manuscripts_itemformat",
     "manuscripts_itemimage",
@@ -331,6 +347,7 @@ REQUIRED_TARGET_TABLES: set[str] = {
     "scribes_hand",
     "scribes_hand_item_part_images",
     "scribes_handdescription",
+    "scribes_handprobabledate",
     "scribes_scribe",
     "scribes_script",
     "symbols_structure_allograph",
@@ -364,6 +381,8 @@ TARGET_DOMAIN_TABLES: tuple[str, ...] = (
     "scribes_hand",
     "scribes_handdescription",
     "scribes_hand_item_part_images",
+    "manuscripts_historicalitemprobabledate",
+    "scribes_handprobabledate",
     "symbols_structure_character",
     "symbols_structure_allograph",
     "symbols_structure_feature",
@@ -427,6 +446,7 @@ PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
         "scribes_handdescription",
         "scribes_hand_item_part_images",
     ),
+    "dates": (),
     "image_text": ("manuscripts_imagetext",),
     "annotations": (
         "annotations_graph",
@@ -492,6 +512,7 @@ SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
         ),
         "scribes_hand_item_part_images": "SELECT count(*) FROM digipal_hand_images",
     },
+    "dates": {},
     "image_text": {
         "manuscripts_imagetext": (
             "SELECT count(*) FROM digipal_text_textcontentxml WHERE content IS NOT NULL AND btrim(content) <> ''"
@@ -659,6 +680,7 @@ class ImportContext:
         self.publication_author_assignments = publication_author_assignments or {}
         self.pages_config = pages_config or PagesConfig()
         self.phase_warnings: list[str] = []
+        self.dates_plan: DatesPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -2942,34 +2964,24 @@ def import_manuscripts(ctx: ImportContext) -> dict[str, int]:
     historical_item_rows = fetch_rows(
         legacy_conn,
         """
-        WITH chosen_date AS (
-          SELECT DISTINCT ON (historical_item_id)
-            historical_item_id,
-            date_id
-          FROM digipal_dateevidence
-          WHERE historical_item_id IS NOT NULL AND date_id IS NOT NULL
-          ORDER BY historical_item_id, is_firm_date DESC, id
-        )
         SELECT
           h.id,
           t.name AS type,
           h.historical_item_format_id AS format_id,
           l.name AS language,
-          hair.label AS hair_type,
-          cd.date_id
+          hair.label AS hair_type
         FROM digipal_historicalitem h
         LEFT JOIN digipal_historicalitemtype t ON t.id = h.historical_item_type_id
         LEFT JOIN digipal_language l ON l.id = h.language_id
         LEFT JOIN digipal_hair hair ON hair.id = h.hair_id
-        LEFT JOIN chosen_date cd ON cd.historical_item_id = h.id
         ORDER BY h.id
         """,
     )
     rows_imported["manuscripts_historicalitem"] = insert_rows(
         target_conn,
         """
-        INSERT INTO manuscripts_historicalitem (id, type, format_id, language, hair_type, date_id)
-        VALUES (%(id)s, %(type)s, %(format_id)s, %(language)s, %(hair_type)s, %(date_id)s)
+        INSERT INTO manuscripts_historicalitem (id, type, format_id, language, hair_type)
+        VALUES (%(id)s, %(type)s, %(format_id)s, %(language)s, %(hair_type)s)
         """,
         [
             {
@@ -2982,7 +2994,6 @@ def import_manuscripts(ctx: ImportContext) -> dict[str, int]:
                 "format_id": row["format_id"],
                 "language": row["language"] or None,
                 "hair_type": choice_value(row["hair_type"], max_length=20),
-                "date_id": row["date_id"],
             }
             for row in historical_item_rows
         ],
@@ -3327,6 +3338,194 @@ def import_scribes_hands(ctx: ImportContext) -> dict[str, int]:
         hand_image_rows,
     )
     return rows_imported
+
+
+def legacy_dates_plan(legacy_conn: Connection[Any]) -> DatesPlan:
+    dates = {
+        int(row["id"]): LegacyDate(
+            int(row["id"]),
+            text_or_blank(row["date"]),
+            parse_date_weights(row["date"], row["min_weight"], row["max_weight"], row["weight"]),
+        )
+        for row in fetch_rows(legacy_conn, "SELECT id, date, min_weight, max_weight, weight FROM digipal_date")
+    }
+    return plan_dates(
+        dates,
+        items=fetch_rows(legacy_conn, "SELECT id, date, date_sort FROM digipal_historicalitem"),
+        item_evidence=fetch_rows(
+            legacy_conn,
+            """
+            SELECT id, historical_item_id, date_id, date_description, is_firm_date, evidence
+            FROM digipal_dateevidence
+            WHERE historical_item_id IS NOT NULL
+            """,
+        ),
+        item_dates=fetch_rows(
+            legacy_conn,
+            """
+            SELECT id, historical_item_id, date_id, evidence, dubitable, addition, vernacular
+            FROM digipal_historicalitemdate
+            """,
+        ),
+        hands=fetch_rows(legacy_conn, "SELECT id, assigned_date_id FROM digipal_hand"),
+        hand_evidence=fetch_rows(
+            legacy_conn,
+            """
+            SELECT e.id, e.hand_id, e.date_id, e.date_description, e.evidence, r.name AS reference
+            FROM digipal_dateevidence e
+            LEFT JOIN digipal_reference r ON r.id = e.reference_id
+            WHERE e.hand_id IS NOT NULL
+            """,
+        ),
+        scribes=fetch_rows(legacy_conn, "SELECT id, date FROM digipal_scribe"),
+    )
+
+
+def target_dates_state(conn: Connection[Any]) -> TargetDates:
+    def records(query: str) -> dict[int, Current]:
+        return {
+            int(row["id"]): Current(row["date_id"], text_or_blank(row["dating_notes"]))
+            for row in fetch_rows(conn, query)
+        }
+
+    def links(query: str) -> set[tuple[int, int]]:
+        return {(int(row["owner_id"]), int(row["date_id"])) for row in fetch_rows(conn, query)}
+
+    return TargetDates(
+        dates={
+            int(row["id"]): text_or_blank(row["date"]) for row in fetch_rows(conn, "SELECT id, date FROM common_date")
+        },
+        items=records("SELECT id, date_id, dating_notes FROM manuscripts_historicalitem"),
+        hands=records("SELECT id, date_id, dating_notes FROM scribes_hand"),
+        scribes=records("SELECT id, period_id AS date_id, dating_notes FROM scribes_scribe"),
+        item_links=links("SELECT historical_item_id AS owner_id, date_id FROM manuscripts_historicalitemprobabledate"),
+        hand_links=links("SELECT hand_id AS owner_id, date_id FROM scribes_handprobabledate"),
+    )
+
+
+def apply_date_writes(conn: Connection[Any], writes: DateWrites) -> dict[str, int]:
+    new_ids: dict[str, int] = {}
+    with conn.cursor() as cursor:
+        for key, date in writes.new_dates.items():
+            start, end = date.years or (0, 0)
+            cursor.execute(
+                "INSERT INTO common_date (date, min_weight, max_weight) VALUES (%s, %s, %s) RETURNING id",
+                (date.label, start, end),
+            )
+            new_ids[key] = int(cursor.fetchone()[0])
+
+    def date_id(ref: int | str) -> int:
+        return new_ids[ref] if isinstance(ref, str) else ref
+
+    statements = (
+        (
+            "UPDATE manuscripts_historicalitem SET date_id = %s WHERE id = %s AND date_id IS NULL",
+            [(date_id(ref), item_id) for item_id, ref in writes.item_dates.items()],
+        ),
+        (
+            "DELETE FROM manuscripts_historicalitemprobabledate p USING manuscripts_historicalitem i "
+            "WHERE p.historical_item_id = %s AND p.date_id = %s AND i.id = p.historical_item_id AND i.date_id = %s",
+            [(item_id, linked, date_id(writes.item_dates[item_id])) for item_id, linked in writes.item_unlinks],
+        ),
+        (
+            "UPDATE manuscripts_historicalitem SET dating_notes = %s WHERE id = %s AND coalesce(dating_notes, '') = ''",
+            [(notes, item_id) for item_id, notes in writes.item_notes.items()],
+        ),
+        (
+            "INSERT INTO manuscripts_historicalitemprobabledate (historical_item_id, date_id) VALUES (%s, %s) "
+            "ON CONFLICT DO NOTHING",
+            [(item_id, date_id(ref)) for item_id, ref in writes.item_links],
+        ),
+        (
+            "UPDATE scribes_hand SET dating_notes = %s WHERE id = %s AND coalesce(dating_notes, '') = ''",
+            [(notes, hand_id) for hand_id, notes in writes.hand_notes.items()],
+        ),
+        (
+            "INSERT INTO scribes_handprobabledate (hand_id, date_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            [(hand_id, date_id(ref)) for hand_id, ref in writes.hand_links],
+        ),
+        (
+            "UPDATE scribes_scribe SET period_id = %s WHERE id = %s AND period_id IS NULL",
+            [(date_id(ref), scribe_id) for scribe_id, ref in writes.scribe_periods.items()],
+        ),
+        (
+            "UPDATE scribes_scribe SET dating_notes = %s WHERE id = %s AND coalesce(dating_notes, '') = ''",
+            [(notes, scribe_id) for scribe_id, notes in writes.scribe_notes.items()],
+        ),
+    )
+    with conn.cursor() as cursor:
+        for query, params in statements:
+            if params:
+                cursor.executemany(query, params)
+    return {
+        "common_date": len(writes.new_dates),
+        "manuscripts_historicalitem": len(writes.item_dates.keys() | writes.item_notes.keys()),
+        "manuscripts_historicalitemprobabledate": len(writes.item_links) + len(writes.item_unlinks),
+        "scribes_hand": len(writes.hand_notes),
+        "scribes_handprobabledate": len(writes.hand_links),
+        "scribes_scribe": len(writes.scribe_periods.keys() | writes.scribe_notes.keys()),
+    }
+
+
+def dates_plan_counts(plan: DatesPlan) -> dict[str, int]:
+    return {
+        "manuscripts_historicalitem": sum(1 for item in plan.items if item.date is not None or item.notes),
+        "manuscripts_historicalitemprobabledate": sum(len(item.probable_dates) for item in plan.items),
+        "scribes_hand": sum(1 for hand in plan.hands if hand.notes),
+        "scribes_handprobabledate": sum(len(hand.probable_dates) for hand in plan.hands),
+        "scribes_scribe": sum(1 for scribe in plan.scribes if scribe.date is not None or scribe.notes),
+    }
+
+
+def dates_plan_warnings(plan: DatesPlan) -> list[str]:
+    if not plan.unread:
+        return []
+    shown = "; ".join(plan.unread[:10]) + ("; ..." if len(plan.unread) > 10 else "")
+    return [
+        f"Dates phase leaves out {len(plan.unread)} date labels that are undated or have no readable years, "
+        f"and keeps their words in the dating notes: {shown}"
+    ]
+
+
+def import_dates(ctx: ImportContext) -> dict[str, int]:
+    plan = ctx.dates_plan or legacy_dates_plan(ctx.legacy_conn)
+    writes = plan_date_writes(plan, target_dates_state(ctx.target_conn))
+    counts = apply_date_writes(ctx.target_conn, writes)
+    for kind, count in writes.missing.items():
+        if count:
+            ctx.phase_warnings.append(f"Dates phase skipped {count} {kind} that are not in the target database.")
+    return counts
+
+
+def default_dates_output_path(manifest_path: Path | None) -> Path | None:
+    if manifest_path is None:
+        return None
+    return manifest_path.with_name(f"{manifest_path.stem}-dates.csv")
+
+
+def write_dates_export(path: Path, plan: DatesPlan) -> dict[str, Any]:
+    columns = ["record", "id", "rule", "date", "probable_dates", "dating_notes"]
+    rows = [
+        {
+            "record": record.record,
+            "id": record.record_id,
+            "rule": record.rule,
+            "date": ref_label(record.date, plan.dates) if record.date is not None else "",
+            "probable_dates": "; ".join(ref_label(ref, plan.dates) for ref in record.probable_dates),
+            "dating_notes": " | ".join(record.notes),
+        }
+        for record in plan.items + plan.hands + plan.scribes
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+    reason_counts: dict[str, int] = {}
+    for record in plan.items + plan.hands + plan.scribes:
+        reason = f"{record.record}: {record.rule}"
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+    return {"artifact_type": "legacy_dates_plan", "row_count": len(rows), "reason_counts": reason_counts}
 
 
 def import_image_text(ctx: ImportContext) -> dict[str, int]:
@@ -3893,6 +4092,7 @@ PHASE_IMPORTERS = {
     "symbols": import_symbols,
     "manuscripts": import_manuscripts,
     "scribes_hands": import_scribes_hands,
+    "dates": import_dates,
     "image_text": import_image_text,
     "annotations": import_annotations,
     "publications": import_publications,
@@ -4084,6 +4284,8 @@ def run_import(options: ImportOptions) -> ImportReport:
                 f"{formatted}"
             )
 
+        dates_plan = legacy_dates_plan(legacy_conn) if "dates" in phases else None
+
         before_counts = target_domain_counts(target_conn)
         if options.execute:
             assert_target_ready(before_counts, phases, allow_non_empty_target=options.allow_non_empty_target)
@@ -4097,6 +4299,7 @@ def run_import(options: ImportOptions) -> ImportReport:
             pages_config=pages_config,
             source_mapping=source_mapping,
         )
+        context.dates_plan = dates_plan
         phase_results: list[PhaseResult] = []
 
         for phase in phases:
@@ -4114,6 +4317,9 @@ def run_import(options: ImportOptions) -> ImportReport:
 
             if phase == "target_only":
                 warnings.append("No target-only data is imported from the legacy source database by design.")
+            if phase == "dates" and dates_plan is not None:
+                planned = dates_plan_counts(dates_plan)
+                warnings.extend(dates_plan_warnings(dates_plan))
             if phase == "pages":
                 if pages_plan is None:
                     warnings.append(PAGES_SCHEMA_MISSING_MESSAGE)
@@ -4183,6 +4389,17 @@ def run_import(options: ImportOptions) -> ImportReport:
 
         after_counts = target_domain_counts(target_conn)
         generated_artifacts: list[dict[str, Any]] = []
+        dates_artifact_path = default_dates_output_path(options.manifest_path)
+        if dates_plan is not None and dates_artifact_path:
+            artifact = write_dates_export(dates_artifact_path, dates_plan)
+            generated_artifacts.append(
+                {
+                    "type": artifact["artifact_type"],
+                    "path": str(dates_artifact_path),
+                    "row_count": artifact["row_count"],
+                    "reason_counts": artifact["reason_counts"],
+                }
+            )
         if skipped_description_rows and unsupported_description_artifact_path:
             artifact = write_unsupported_description_export(
                 unsupported_description_artifact_path,
