@@ -78,6 +78,15 @@ from migration_toolkit.source_mapping import (
     load_source_mapping,
     resolve_item_part_links,
 )
+from migration_toolkit.texts import (
+    TargetText,
+    TargetTextLink,
+    TargetTexts,
+    TextsPlan,
+    TextWrites,
+    plan_text_writes,
+    plan_texts,
+)
 
 
 class LegacyMigrationImportError(RuntimeError):
@@ -257,6 +266,7 @@ PHASE_ORDER: tuple[str, ...] = (
     "manuscripts",
     "scribes_hands",
     "dates",
+    "texts",
     "image_text",
     "annotations",
     "publications",
@@ -315,6 +325,8 @@ REQUIRED_LEGACY_TABLES: set[str] = {
     "digipal_scribe",
     "digipal_script",
     "digipal_source",
+    "digipal_text",
+    "digipal_textitempart",
     "digipal_text_textcontent",
     "digipal_text_textcontenttype",
     "digipal_text_textcontentxml",
@@ -346,6 +358,8 @@ REQUIRED_TARGET_TABLES: set[str] = {
     "manuscripts_itempart",
     "manuscripts_msdescarea",
     "manuscripts_repository",
+    "manuscripts_text",
+    "manuscripts_textitempart",
     "pages_page",
     "publications_carouselitem",
     "publications_event",
@@ -385,6 +399,8 @@ TARGET_DOMAIN_TABLES: tuple[str, ...] = (
     "manuscripts_msdescarea",
     "manuscripts_itemimage",
     "manuscripts_imagetext",
+    "manuscripts_text",
+    "manuscripts_textitempart",
     "scribes_scribe",
     "scribes_script",
     "scribes_hand",
@@ -456,6 +472,7 @@ PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
         "scribes_hand_item_part_images",
     ),
     "dates": (),
+    "texts": (),
     "image_text": ("manuscripts_imagetext",),
     "annotations": (
         "annotations_graph",
@@ -522,6 +539,10 @@ SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
         "scribes_hand_item_part_images": "SELECT count(*) FROM digipal_hand_images",
     },
     "dates": {},
+    "texts": {
+        "manuscripts_text": "SELECT count(*) FROM digipal_text",
+        "manuscripts_textitempart": "SELECT count(*) FROM digipal_textitempart",
+    },
     "image_text": {
         "manuscripts_imagetext": (
             "SELECT count(*) FROM digipal_text_textcontentxml WHERE content IS NOT NULL AND btrim(content) <> ''"
@@ -690,6 +711,7 @@ class ImportContext:
         self.pages_config = pages_config or PagesConfig()
         self.phase_warnings: list[str] = []
         self.dates_plan: DatesPlan | None = None
+        self.texts_plan: TextsPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -3647,6 +3669,116 @@ def write_dates_export(path: Path, plan: DatesPlan) -> dict[str, Any]:
     return {"artifact_type": "legacy_dates_plan", "row_count": len(rows), "reason_counts": reason_counts}
 
 
+TEXTS_SKIPPED_WARNINGS = {
+    "texts": "Texts phase skipped {count} texts whose id or name another text already uses in the target database.",
+    "links": (
+        "Texts phase skipped {count} text links whose id or item part and text another link already uses, or whose "
+        "text was skipped."
+    ),
+    "item parts": "Texts phase skipped {count} text links whose item part is not in the target database.",
+    "dates": "Texts phase skipped {count} dates that are not in the target database.",
+}
+
+
+def legacy_texts_plan(legacy_conn: Connection[Any]) -> TextsPlan:
+    return plan_texts(
+        (row["date"] for row in fetch_rows(legacy_conn, "SELECT date FROM digipal_date")),
+        fetch_rows(legacy_conn, "SELECT id, name, date, date_sort FROM digipal_text"),
+        fetch_rows(legacy_conn, "SELECT id, text_id, item_part_id, date, locus FROM digipal_textitempart"),
+    )
+
+
+def target_texts_state(conn: Connection[Any]) -> TargetTexts:
+    return TargetTexts(
+        dates={
+            int(row["id"]): text_or_blank(row["date"]) for row in fetch_rows(conn, "SELECT id, date FROM common_date")
+        },
+        texts={
+            int(row["id"]): TargetText(text_or_blank(row["name"]), row["date_id"], text_or_blank(row["dating_notes"]))
+            for row in fetch_rows(conn, "SELECT id, name, date_id, dating_notes FROM manuscripts_text")
+        },
+        links={
+            int(row["id"]): TargetTextLink(
+                int(row["text_id"]), int(row["item_part_id"]), row["copy_date_id"], text_or_blank(row["locus"])
+            )
+            for row in fetch_rows(
+                conn, "SELECT id, text_id, item_part_id, copy_date_id, locus FROM manuscripts_textitempart"
+            )
+        },
+        item_parts={int(row["id"]) for row in fetch_rows(conn, "SELECT id FROM manuscripts_itempart")},
+    )
+
+
+def apply_text_writes(conn: Connection[Any], writes: TextWrites) -> dict[str, int]:
+    new_ids = insert_new_dates(conn, writes.new_dates)
+
+    def date_id(ref: int | str | None) -> int | None:
+        return new_ids[ref] if isinstance(ref, str) else ref
+
+    execute_statements(
+        conn,
+        (
+            (
+                "INSERT INTO manuscripts_text (id, name, date_id, dating_notes) VALUES (%s, %s, %s, %s)",
+                [(text_id, name, date_id(ref), notes) for text_id, name, ref, notes in writes.new_texts],
+            ),
+            (
+                "UPDATE manuscripts_text SET date_id = %s WHERE id = %s AND date_id IS NULL",
+                [(date_id(ref), text_id) for text_id, ref in writes.text_dates.items()],
+            ),
+            (
+                "UPDATE manuscripts_text SET dating_notes = %s WHERE id = %s AND dating_notes = ''",
+                [(notes, text_id) for text_id, notes in writes.text_notes.items()],
+            ),
+            (
+                "INSERT INTO manuscripts_textitempart (id, text_id, item_part_id, copy_date_id, locus) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                [
+                    (link_id, text_id, item_part_id, date_id(ref), locus)
+                    for link_id, text_id, item_part_id, ref, locus in writes.new_links
+                ],
+            ),
+            (
+                "UPDATE manuscripts_textitempart SET copy_date_id = %s WHERE id = %s AND copy_date_id IS NULL",
+                [(date_id(ref), link_id) for link_id, ref in writes.link_copy_dates.items()],
+            ),
+            (
+                "UPDATE manuscripts_textitempart SET locus = %s WHERE id = %s AND locus = ''",
+                [(locus, link_id) for link_id, locus in writes.link_loci.items()],
+            ),
+        ),
+    )
+    reset_sequences(conn, ("manuscripts_text", "manuscripts_textitempart"))
+    return {
+        "common_date": len(writes.new_dates),
+        "manuscripts_text": len(writes.new_texts) + len(writes.text_dates.keys() | writes.text_notes.keys()),
+        "manuscripts_textitempart": len(writes.new_links)
+        + len(writes.link_copy_dates.keys() | writes.link_loci.keys()),
+    }
+
+
+def texts_plan_warnings(plan: TextsPlan) -> list[str]:
+    warnings = []
+    for kind, labels in (("text dates", plan.unread_text_dates()), ("copy dates", plan.unread_copy_dates())):
+        if labels:
+            shown = "; ".join(sorted(set(labels))[:10])
+            warnings.append(
+                f"Texts phase leaves {len(labels)} {kind} empty because they are undated or have no readable "
+                f"years: {shown}"
+            )
+    return warnings
+
+
+def import_texts(ctx: ImportContext) -> dict[str, int]:
+    plan = ctx.texts_plan or legacy_texts_plan(ctx.legacy_conn)
+    writes = plan_text_writes(plan, target_texts_state(ctx.target_conn))
+    counts = apply_text_writes(ctx.target_conn, writes)
+    ctx.phase_warnings.extend(
+        TEXTS_SKIPPED_WARNINGS[reason].format(count=count) for reason, count in writes.skipped.items() if count
+    )
+    return counts
+
+
 def import_image_text(ctx: ImportContext) -> dict[str, int]:
     rows = fetch_rows(
         ctx.legacy_conn,
@@ -4218,6 +4350,7 @@ PHASE_IMPORTERS = {
     "manuscripts": import_manuscripts,
     "scribes_hands": import_scribes_hands,
     "dates": import_dates,
+    "texts": import_texts,
     "image_text": import_image_text,
     "annotations": import_annotations,
     "publications": import_publications,
@@ -4410,6 +4543,7 @@ def run_import(options: ImportOptions) -> ImportReport:
             )
 
         dates_plan = legacy_dates_plan(legacy_conn) if "dates" in phases else None
+        texts_plan = legacy_texts_plan(legacy_conn) if "texts" in phases else None
 
         before_counts = target_domain_counts(target_conn)
         if options.execute:
@@ -4425,6 +4559,7 @@ def run_import(options: ImportOptions) -> ImportReport:
             source_mapping=source_mapping,
         )
         context.dates_plan = dates_plan
+        context.texts_plan = texts_plan
         phase_results: list[PhaseResult] = []
 
         for phase in phases:
@@ -4445,6 +4580,8 @@ def run_import(options: ImportOptions) -> ImportReport:
             if phase == "dates" and dates_plan is not None:
                 planned = dates_plan_counts(dates_plan)
                 warnings.extend(dates_plan_warnings(dates_plan))
+            if phase == "texts" and texts_plan is not None:
+                warnings.extend(texts_plan_warnings(texts_plan))
             if phase == "pages":
                 if pages_plan is None:
                     warnings.append(PAGES_SCHEMA_MISSING_MESSAGE)

@@ -623,6 +623,41 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         compare_counts=False,
     ),
     EntityMapping(
+        key="texts",
+        title="Texts",
+        legacy_table="digipal_text",
+        target_table="manuscripts_text",
+        category="manuscripts",
+        strategy="id-preserved",
+        notes=(
+            "The texts phase copies each legacy text with its id and name. The text date is matched or read from the "
+            "legacy free text date. When it is undated or has no readable years, it stays empty and its words go into "
+            "the text's dating notes. The id comparison warns, and lists up to 10 ids, when a legacy text the phase "
+            "skipped is missing from the target or the target has a text that v2 does not. A text skipped because a "
+            "v3 text already holds its id under another name passes and shows only in the phase warning."
+        ),
+        strict_ids=False,
+        legacy_ids_sql="SELECT id FROM digipal_text ORDER BY id",
+        target_ids_sql="SELECT id FROM manuscripts_text ORDER BY id",
+    ),
+    EntityMapping(
+        key="text_item_parts",
+        title="Texts in item parts",
+        legacy_table="digipal_textitempart",
+        target_table="manuscripts_textitempart",
+        category="manuscripts",
+        strategy="id-preserved",
+        notes=(
+            "The texts phase copies each legacy text link with its id, text, item part, copy date, and locus. The id "
+            "comparison warns, and lists up to 10 ids, when a legacy link the phase skipped is missing from the target "
+            "or the target has a link that v2 does not. A link skipped because another link already holds its id "
+            "passes and shows only in the phase warning."
+        ),
+        strict_ids=False,
+        legacy_ids_sql="SELECT id FROM digipal_textitempart ORDER BY id",
+        target_ids_sql="SELECT id FROM manuscripts_textitempart ORDER BY id",
+    ),
+    EntityMapping(
         key="scribes",
         title="Scribes",
         legacy_table="digipal_scribe",
