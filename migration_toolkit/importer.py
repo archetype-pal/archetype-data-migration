@@ -48,6 +48,7 @@ from migration_toolkit.dates import (
     Current,
     DatesPlan,
     DateWrites,
+    FreeDate,
     LegacyDate,
     TargetDates,
     date_years,
@@ -3508,16 +3509,28 @@ def target_dates_state(conn: Connection[Any]) -> TargetDates:
     )
 
 
-def apply_date_writes(conn: Connection[Any], writes: DateWrites) -> dict[str, int]:
+def insert_new_dates(conn: Connection[Any], new_dates: dict[str, FreeDate]) -> dict[str, int]:
     new_ids: dict[str, int] = {}
     with conn.cursor() as cursor:
-        for key, date in writes.new_dates.items():
+        for key, date in new_dates.items():
             start, end = date.years or (0, 0)
             cursor.execute(
                 "INSERT INTO common_date (date, min_weight, max_weight) VALUES (%s, %s, %s) RETURNING id",
                 (date.label, start, end),
             )
             new_ids[key] = int(cursor.fetchone()[0])
+    return new_ids
+
+
+def execute_statements(conn: Connection[Any], statements: tuple[tuple[str, list[tuple[Any, ...]]], ...]) -> None:
+    with conn.cursor() as cursor:
+        for query, params in statements:
+            if params:
+                cursor.executemany(query, params)
+
+
+def apply_date_writes(conn: Connection[Any], writes: DateWrites) -> dict[str, int]:
+    new_ids = insert_new_dates(conn, writes.new_dates)
 
     def date_id(ref: int | str) -> int:
         return new_ids[ref] if isinstance(ref, str) else ref
@@ -3558,10 +3571,7 @@ def apply_date_writes(conn: Connection[Any], writes: DateWrites) -> dict[str, in
             [(notes, scribe_id) for scribe_id, notes in writes.scribe_notes.items()],
         ),
     )
-    with conn.cursor() as cursor:
-        for query, params in statements:
-            if params:
-                cursor.executemany(query, params)
+    execute_statements(conn, statements)
     return {
         "common_date": len(writes.new_dates),
         "manuscripts_historicalitem": len(writes.item_dates.keys() | writes.item_notes.keys()),
