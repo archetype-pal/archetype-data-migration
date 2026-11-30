@@ -209,6 +209,69 @@ def test_slug_already_in_the_target_is_skipped_not_overwritten():
 
     assert skip_reasons(result)[31] == SKIP_TARGET_EXISTS
     assert "glossary" not in {page.slug for page in result.pages}
+    assert result.redirects["/help/glossary/"] == "/about/glossary"
+    assert any("glossary" in warning for warning in result.warnings())
+
+
+def test_links_to_a_page_already_in_the_target_are_still_rewritten():
+    rows = [
+        row(63, "About", "about", model="link"),
+        row(1, "Intro", "about/intro", parent=63, content='<a href="/about/glossary/">Glossary</a>'),
+        row(31, "Glossary", "about/glossary", parent=63),
+    ]
+
+    content = pages_by_legacy_id(plan(rows, target_page_slugs=["glossary"]))[1].content
+
+    assert 'href="/about/glossary"' in content
+
+
+def test_fallback_page_slug_avoids_slugs_taken_in_the_plan():
+    rows = [
+        row(63, "About", "about", model="link"),
+        row(1, "X 5", "about/x-5", parent=63),
+        row(2, "X", "x", parent=63),
+        row(3, "X", "x", parent=63),
+        row(5, "X", "x", parent=63),
+    ]
+
+    slugs = [page.slug for page in plan(rows).pages]
+
+    assert len(slugs) == len(set(slugs))
+    assert "x-5-2" in slugs
+
+
+def test_long_slugs_keep_their_suffix_within_the_length_limit():
+    long = "a" * 200
+    rows = [
+        row(63, "About", "about", model="link"),
+        row(1, "A", long, parent=63),
+        row(2, "A", long, parent=63),
+        row(3, "A", long, parent=63),
+        row(10, "New", "new", content="<p>x</p>"),
+        row(11, "Child", "new/child", parent=10),
+        row(20, "Heading", "h" * 120, content="<p>x</p>"),
+        row(21, "Child", "h" * 120 + "/c", parent=20),
+        row(30, "Heading", "h" * 120, content="<p>x</p>"),
+        row(31, "Child", "h" * 120 + "/d", parent=30),
+    ]
+    result = plan(rows)
+
+    page_slugs = [page.slug for page in result.pages]
+    assert len(page_slugs) == len(set(page_slugs))
+    assert all(len(slug) <= 150 for slug in page_slugs)
+    assert any(slug.endswith("-3") for slug in page_slugs)
+    heading_slugs = [heading.slug for heading in result.headings]
+    assert heading_slugs[0] == "new-menu"
+    assert heading_slugs[2].endswith("-30") and len(heading_slugs[2]) <= 100
+
+
+def test_page_order_continues_after_pages_already_in_the_target():
+    result = plan(target_next_order={"help": 4, None: 2}, target_heading_slugs=["help"])
+    pages = pages_by_legacy_id(result)
+
+    assert pages[82].order == 4
+    assert pages[1].order == 2
+    assert result.reused_heading_slugs == ["help"]
 
 
 def test_plan_is_stable_across_runs():

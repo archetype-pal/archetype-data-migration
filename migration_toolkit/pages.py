@@ -239,10 +239,14 @@ class PagesPlan:
     skipped: list[SkippedPage]
     mapped_links: dict[str, str]
     link_stats: LinkRewriteStats
+    # Legacy path -> new path of pages skipped because the target already has
+    # their slug; links and redirects still point at them.
+    existing_pages: dict[str, str] = field(default_factory=dict)
+    reused_heading_slugs: list[str] = field(default_factory=list)
 
     @property
     def redirects(self) -> dict[str, str]:
-        return {page.legacy_path: page.path for page in self.pages}
+        return {**self.existing_pages, **{page.legacy_path: page.path for page in self.pages}}
 
     def skipped_reason_counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -254,6 +258,17 @@ class PagesPlan:
         warnings = [
             f"Skipped {count} legacy page(s): {reason}." for reason, count in self.skipped_reason_counts().items()
         ]
+        if self.existing_pages:
+            slugs = ", ".join(path.removeprefix("/about/") for path in self.existing_pages.values())
+            warnings.append(
+                "Target already has page slug(s) the import planned (an earlier run, or a page seeded or created "
+                f"there); left as they are and used as link targets: {slugs}."
+            )
+        if self.reused_heading_slugs:
+            warnings.append(
+                "Target already has menu heading(s) the import planned (an earlier run, or created by an admin); "
+                f"reused as they are: {', '.join(self.reused_heading_slugs)}."
+            )
         drafts = [page for page in self.pages if page.status == TARGET_STATUS_DRAFT]
         if drafts:
             warnings.append(
@@ -313,13 +328,17 @@ def plan_pages(
     config: PagesConfig | None = None,
     *,
     target_page_slugs: Iterable[str] = (),
+    target_heading_slugs: Iterable[str] = (),
+    target_next_order: Mapping[str | None, int] | None = None,
     now: datetime | None = None,
 ) -> PagesPlan:
     """Map the legacy page tree onto menu headings, pages and a menu-bar order.
 
     Slugs are derived from legacy data alone, so a re-run plans the same slugs;
     a slug the target already holds (a page seeded by the backend, or one this
-    import wrote before) is skipped, never overwritten.
+    import wrote before) is skipped, never overwritten. `target_next_order`
+    (heading slug, None for About -> next free order) appends new pages after
+    the ones already under a heading.
     """
     config = config or PagesConfig()
     pages = [LegacyPage.from_row(row) for row in rows]
@@ -332,9 +351,13 @@ def plan_pages(
         siblings.sort(key=lambda page: (page.order, page.id))
 
     builder = _PlanBuilder(config, children, frozenset(target_page_slugs), now or datetime.now(tz=UTC))
+    builder.next_order.update(target_next_order or {})
     for top in children.get(None, []):
         builder.add_top_level(top)
-    return builder.finish()
+    result = builder.finish()
+    existing_headings = set(target_heading_slugs)
+    result.reused_heading_slugs = [heading.slug for heading in result.headings if heading.slug in existing_headings]
+    return result
 
 
 class _PlanBuilder:
@@ -358,6 +381,7 @@ class _PlanBuilder:
         self.mapped_links: dict[str, str] = {}
         self.used_page_slugs: set[str] = set()
         self.next_order: dict[str | None, int] = {}
+        self.existing_pages: dict[str, str] = {}
 
     # Top level: each node becomes About, a built-in section, a heading, or nothing.
 
@@ -436,11 +460,9 @@ class _PlanBuilder:
             slugify(top.title, HEADING_SLUG_MAX_LENGTH) or f"menu-{top.id}"
         )
         if base in RESERVED_HEADING_SLUGS:
-            base = f"{base}-menu"
-        slug = base
+            base = _with_suffix(base, "-menu", HEADING_SLUG_MAX_LENGTH)
         taken = {heading.slug for heading in self.headings}
-        if slug in taken:
-            slug = f"{base}-{top.id}"
+        slug = _free_slug(base, top.id, taken, HEADING_SLUG_MAX_LENGTH) if base in taken else base
         self.headings.append(PlannedHeading(slug=slug, title=top.title or slug, legacy_id=top.id))
         self._add_nav_key(nav_key_for_heading(slug))
         return slug
@@ -450,10 +472,11 @@ class _PlanBuilder:
             self._skip(page, SKIP_EMPTY)
             return
         slug = self._page_slug(page)
+        self.used_page_slugs.add(slug)
         if slug in self.target_page_slugs:
             self._skip(page, SKIP_TARGET_EXISTS)
+            self.existing_pages[page.path] = f"/about/{slug}"
             return
-        self.used_page_slugs.add(slug)
 
         chain = (*ancestors, page)
         draft_reasons = []
@@ -504,7 +527,9 @@ class _PlanBuilder:
         for candidate in candidates:
             if candidate and candidate not in RESERVED_PAGE_SLUGS and candidate not in self.used_page_slugs:
                 return candidate
-        return f"{candidates[0] or 'page'}-{page.id}"[:PAGE_SLUG_MAX_LENGTH]
+        # Checked against this plan only: a target slug is skipped by the caller,
+        # so a re-run plans (and skips) the same fallback.
+        return _free_slug(candidates[0] or "page", page.id, self.used_page_slugs, PAGE_SLUG_MAX_LENGTH)
 
     def _builtin_section(self, url: str) -> str | None:
         parsed = urlparse(url.strip())
@@ -552,7 +577,8 @@ class _PlanBuilder:
 
     def finish(self) -> PagesPlan:
         stats = LinkRewriteStats()
-        path_map = {page.legacy_path.strip("/"): page.path for page in self.pages}
+        path_map = {path.strip("/"): new for path, new in self.existing_pages.items()}
+        path_map.update({page.legacy_path.strip("/"): page.path for page in self.pages})
         for page in self.pages:
             page.content = rewrite_internal_links(page.content, path_map, self.config.instance_netlocs, stats)
         # A heading whose pages were all skipped would be an empty dropdown.
@@ -566,6 +592,7 @@ class _PlanBuilder:
             skipped=self.skipped,
             mapped_links=self.mapped_links,
             link_stats=stats,
+            existing_pages=self.existing_pages,
         )
 
 
@@ -616,6 +643,19 @@ def merge_nav_order(current: Iterable[str], planned: Iterable[str]) -> list[str]
         if key not in merged:
             merged.append(key)
     return merged
+
+
+def _with_suffix(base: str, suffix: str, max_length: int) -> str:
+    return base[: max_length - len(suffix)].rstrip("-") + suffix
+
+
+def _free_slug(base: str, legacy_id: int, taken: set[str] | frozenset[str], max_length: int) -> str:
+    suffix = f"-{legacy_id}"
+    counter = 1
+    while (slug := _with_suffix(base, suffix, max_length)) in taken:
+        counter += 1
+        suffix = f"-{legacy_id}-{counter}"
+    return slug
 
 
 def _aware(value: datetime) -> datetime:

@@ -242,6 +242,8 @@ PHASE_ORDER: tuple[str, ...] = (
     "target_only",
 )
 
+LEGACY_PAGES_TABLES: set[str] = {"pages_page", "pages_richtextpage"}
+
 REQUIRED_LEGACY_TABLES: set[str] = {
     "auth_user",
     "blog_blogcategory",
@@ -255,8 +257,6 @@ REQUIRED_LEGACY_TABLES: set[str] = {
     "digipal_annotation",
     "digipal_aspect",
     "digipal_carouselitem",
-    "pages_page",
-    "pages_richtextpage",
     "digipal_cataloguenumber",
     "digipal_character",
     "digipal_characterform",
@@ -3740,7 +3740,26 @@ def target_supports_menu_headings(conn: Connection[Any]) -> bool:
 
 def legacy_pages_plan(legacy_conn: Connection[Any], target_conn: Connection[Any], config: PagesConfig) -> PagesPlan:
     target_page_slugs = [row["slug"] for row in fetch_rows(target_conn, "SELECT slug FROM pages_page")]
-    return plan_pages(fetch_rows(legacy_conn, LEGACY_PAGES_SQL), config, target_page_slugs=target_page_slugs)
+    target_heading_slugs = [row["slug"] for row in fetch_rows(target_conn, "SELECT slug FROM pages_menuheading")]
+    target_next_order = {
+        row["slug"]: row["next_order"]
+        for row in fetch_rows(
+            target_conn,
+            """
+            SELECT h.slug, MAX(p."order") + 1 AS next_order
+            FROM pages_page p
+            LEFT JOIN pages_menuheading h ON h.id = p.menu_heading_id
+            GROUP BY h.slug
+            """,
+        )
+    }
+    return plan_pages(
+        fetch_rows(legacy_conn, LEGACY_PAGES_SQL),
+        config,
+        target_page_slugs=target_page_slugs,
+        target_heading_slugs=target_heading_slugs,
+        target_next_order=target_next_order,
+    )
 
 
 def default_pages_output_path(manifest_path: Path | None) -> Path | None:
@@ -3838,6 +3857,12 @@ def import_pages(ctx: ImportContext) -> dict[str, int]:
         rows_imported["common_appsettings"] = 0
     else:
         current = json.loads(stored_order)
+        if not isinstance(current, list):
+            ctx.phase_warnings.append(
+                f"The {SITE_FEATURES_SECTION_ORDER_KEY} setting is not a list; the legacy menu-bar order was not "
+                f"applied. Set it in Site Features: {', '.join(plan.nav_order)}."
+            )
+            return {**rows_imported, "common_appsettings": 0}
         merged = merge_nav_order(current, plan.nav_order)
         rows_imported["common_appsettings"] = 0
         # A re-run leaves the row (and its updated_at) alone.
@@ -3962,7 +3987,11 @@ def run_import(options: ImportOptions) -> ImportReport:
             raise LegacyMigrationImportError("Legacy and target database URLs point at the same database.")
 
         try:
-            require_tables(legacy_conn, REQUIRED_LEGACY_TABLES, database_label=f"legacy database {legacy_db}")
+            require_tables(
+                legacy_conn,
+                REQUIRED_LEGACY_TABLES | (LEGACY_PAGES_TABLES if "pages" in phases else set()),
+                database_label=f"legacy database {legacy_db}",
+            )
             require_tables(target_conn, REQUIRED_TARGET_TABLES, database_label=f"target database {target_db}")
         except LegacyMigrationAuditError as exc:
             raise LegacyMigrationImportError(str(exc)) from exc
