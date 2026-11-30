@@ -4,8 +4,10 @@ import pytest
 
 from commands.migrate_legacy_data import main as migrate_main
 from migration_toolkit.backend_contract import BackendContract
+from migration_toolkit.dates import DateWrites, FreeDate, LegacyDate, plan_dates
 from migration_toolkit.importer import (
     DESCRIPTION_POLICY_SKIP,
+    PHASE_ORDER,
     PHASE_TARGET_TABLES,
     PUBLICATION_AUTHOR_POLICY_USERNAME,
     PUBLICATION_AUTHOR_POLICY_USERNAME_FALLBACK,
@@ -23,6 +25,7 @@ from migration_toolkit.importer import (
     LegacyMigrationImportError,
     PhaseResult,
     PublicationGraphLinkTarget,
+    apply_date_writes,
     audit_failure_summary,
     carousel_image_path,
     carousel_image_path_profile,
@@ -31,12 +34,14 @@ from migration_toolkit.importer import (
     carousel_url,
     character_type,
     character_type_profile,
+    default_dates_output_path,
     default_unsupported_catalogue_number_output_path,
     default_unsupported_description_output_path,
     expand_phases,
     historical_item_type,
     historical_item_type_profile,
     import_core_vocabularies,
+    import_dates,
     import_image_text,
     import_manuscripts,
     import_pages,
@@ -61,6 +66,7 @@ from migration_toolkit.importer import (
     unsupported_description_count,
     unsupported_description_export_to_dict,
     validate_import_options,
+    write_dates_export,
     write_unsupported_catalogue_number_export,
     write_unsupported_description_export,
 )
@@ -199,9 +205,17 @@ def test_image_text_import_sql_matches_backend_0024_schema():
     assert "review_assignee_id" in insert_sql
 
 
-def test_parse_date_weights_prefers_years_from_date_text():
+def test_parse_date_weights_keeps_the_stored_years_over_the_label():
+    assert parse_date_weights("Ca 1075", min_weight=1070.0, max_weight=1080.0, weight=1075.0) == (1070, 1080)
+    assert parse_date_weights("24 May 1153 X 1159", min_weight=1153, max_weight=1160) == (1153, 1160)
+
+
+def test_parse_date_weights_reads_the_label_when_no_years_are_stored():
     assert parse_date_weights("24 May 1153 X 1159") == (1153, 1159)
+    assert parse_date_weights("Ca 1075", weight=1075.0) == (1070, 1080)
+    assert parse_date_weights("mid-thirteenth century", weight=0) == (1233, 1266)
     assert parse_date_weights("X 8 March 1185") == (1185, 1185)
+    assert parse_date_weights("Ca 1075", min_weight=1070.0) == (1070, 1080)
 
 
 def test_parse_date_weights_falls_back_to_legacy_weights():
@@ -506,6 +520,46 @@ def test_import_core_vocabularies_imports_places_and_merges_case_duplicates(monk
     assert "common_place" in PHASE_TARGET_TABLES["core_vocabularies"]
     assert "common_place" in TARGET_DOMAIN_TABLES
     assert "common_place" in REQUIRED_TARGET_TABLES
+
+
+def test_import_core_vocabularies_keeps_the_stored_years_of_each_date(monkeypatch):
+    def fake_fetch_rows(_conn, query, _params=None):
+        if "FROM digipal_date" in query:
+            return [
+                {"id": 1, "date": "Ca 1075", "min_weight": 1070.0, "max_weight": 1080.0, "weight": 1075.0},
+                {"id": 2, "date": "DELETED - REUSE SLOT!", "min_weight": None, "max_weight": None, "weight": 910.0},
+                {"id": 3, "date": "Saec. xi1", "min_weight": None, "max_weight": None, "weight": 1025.0},
+            ]
+        return []
+
+    inserted = {}
+
+    def fake_insert_rows(_conn, query, rows):
+        table = query.split("INSERT INTO ", 1)[1].split()[0]
+        inserted[table] = list(rows)
+        return len(inserted[table])
+
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", fake_fetch_rows)
+    monkeypatch.setattr("migration_toolkit.importer.insert_rows", fake_insert_rows)
+
+    import_core_vocabularies(
+        ImportContext(
+            legacy_conn=None,
+            target_conn=None,
+            options=ImportOptions(),
+            backend_contract=BackendContract(
+                historical_item_type_labels=("Charter",),
+                historical_item_type_values=frozenset({"charter"}),
+                source="test",
+            ),
+        )
+    )
+
+    assert inserted["common_date"] == [
+        {"id": 1, "date": "Ca 1075", "min_weight": 1070, "max_weight": 1080},
+        {"id": 2, "date": "DELETED - REUSE SLOT!", "min_weight": 910, "max_weight": 910},
+        {"id": 3, "date": "Saec. xi1", "min_weight": 1000, "max_weight": 1050},
+    ]
 
 
 def test_import_core_vocabularies_links_repositories_to_their_kept_place(monkeypatch):
@@ -2033,3 +2087,215 @@ def test_import_pages_leaves_a_non_list_section_order_alone(monkeypatch):
 
     assert import_pages(ctx)["common_appsettings"] == 0
     assert "is not a list" in ctx.phase_warnings[0]
+
+
+def test_the_dates_phase_runs_after_hands_and_never_needs_an_empty_target():
+    assert PHASE_ORDER.index("dates") == PHASE_ORDER.index("scribes_hands") + 1
+    assert PHASE_TARGET_TABLES["dates"] == ()
+    assert {"manuscripts_historicalitemprobabledate", "scribes_handprobabledate"} <= REQUIRED_TARGET_TABLES
+    assert {"digipal_historicalitemdate", "digipal_reference", "digipal_scribe"} <= REQUIRED_LEGACY_TABLES
+    assert expand_phases(("dates",)) == ("dates",)
+
+
+def test_import_manuscripts_leaves_the_item_date_to_the_dates_phase(monkeypatch):
+    def fake_fetch_rows(_conn, query, _params=None):
+        if "hair.label AS hair_type" in query:
+            return [{"id": 1, "type": "Charter", "format_id": None, "language": None, "hair_type": None}]
+        return []
+
+    inserted = {}
+
+    def fake_insert_rows(_conn, query, rows):
+        table = query.split("INSERT INTO ", 1)[1].split()[0]
+        inserted[table] = (query, list(rows))
+        return len(rows)
+
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", fake_fetch_rows)
+    monkeypatch.setattr("migration_toolkit.importer.insert_rows", fake_insert_rows)
+    monkeypatch.setattr("migration_toolkit.importer.scalar", lambda *_args, **_kwargs: 0)
+
+    import_manuscripts(
+        ImportContext(
+            legacy_conn=None,
+            target_conn=None,
+            options=ImportOptions(),
+            backend_contract=BackendContract(
+                historical_item_type_labels=("Charter",),
+                historical_item_type_values=frozenset({"charter"}),
+                source="test",
+            ),
+        )
+    )
+
+    query, rows = inserted["manuscripts_historicalitem"]
+    assert "date_id" not in query
+    assert rows == [{"id": 1, "type": "charter", "format_id": None, "language": None, "hair_type": None}]
+
+
+class _RecordingCursor:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, query, params=None):
+        self.conn.statements.append((" ".join(query.split()), params))
+
+    def executemany(self, query, params):
+        self.conn.statements.append((" ".join(query.split()), list(params)))
+
+    def fetchone(self):
+        self.conn.next_id += 1
+        return (self.conn.next_id,)
+
+
+class _RecordingConnection:
+    def __init__(self):
+        self.statements = []
+        self.next_id = 500
+
+    def cursor(self, row_factory=None):
+        return _RecordingCursor(self)
+
+
+def test_apply_date_writes_fills_only_empty_fields_of_the_fixed_tables():
+    conn = _RecordingConnection()
+    writes = DateWrites(
+        new_dates={"803": FreeDate("803", (803, 803))},
+        item_dates={1: "803", 2: 5},
+        item_notes={3: "Date in v2: before 1096"},
+        item_links=[(2, "803")],
+        item_unlinks=[(1, 7), (2, 9)],
+        hand_notes={8: "Saec. x2 (Ker 1957)"},
+        hand_links=[(8, 5)],
+        scribe_periods={4: "803"},
+    )
+
+    counts = apply_date_writes(conn, writes)
+
+    assert conn.statements == [
+        ("INSERT INTO common_date (date, min_weight, max_weight) VALUES (%s, %s, %s) RETURNING id", ("803", 803, 803)),
+        ("UPDATE manuscripts_historicalitem SET date_id = %s WHERE id = %s AND date_id IS NULL", [(501, 1), (5, 2)]),
+        (
+            "DELETE FROM manuscripts_historicalitemprobabledate p USING manuscripts_historicalitem i "
+            "WHERE p.historical_item_id = %s AND p.date_id = %s AND i.id = p.historical_item_id AND i.date_id = %s",
+            [(1, 7, 501), (2, 9, 5)],
+        ),
+        (
+            "UPDATE manuscripts_historicalitem SET dating_notes = %s WHERE id = %s AND coalesce(dating_notes, '') = ''",
+            [("Date in v2: before 1096", 3)],
+        ),
+        (
+            "INSERT INTO manuscripts_historicalitemprobabledate (historical_item_id, date_id) VALUES (%s, %s) "
+            "ON CONFLICT DO NOTHING",
+            [(2, 501)],
+        ),
+        (
+            "UPDATE scribes_hand SET dating_notes = %s WHERE id = %s AND coalesce(dating_notes, '') = ''",
+            [("Saec. x2 (Ker 1957)", 8)],
+        ),
+        (
+            "INSERT INTO scribes_handprobabledate (hand_id, date_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            [(8, 5)],
+        ),
+        ("UPDATE scribes_scribe SET period_id = %s WHERE id = %s AND period_id IS NULL", [(501, 4)]),
+    ]
+    assert counts == {
+        "common_date": 1,
+        "manuscripts_historicalitem": 3,
+        "manuscripts_historicalitemprobabledate": 3,
+        "scribes_hand": 1,
+        "scribes_handprobabledate": 1,
+        "scribes_scribe": 1,
+    }
+
+
+def test_import_dates_reads_the_target_and_warns_about_missing_rows(monkeypatch):
+    target_rows = {
+        "FROM common_date": [{"id": 5, "date": "Saec. x2"}],
+        "FROM manuscripts_historicalitem": [{"id": 1, "date_id": None, "dating_notes": ""}],
+        "FROM scribes_hand": [{"id": 8, "date_id": None, "dating_notes": "Typed by an editor."}],
+        "FROM scribes_scribe": [],
+        "FROM manuscripts_historicalitemprobabledate": [],
+        "FROM scribes_handprobabledate": [{"owner_id": 8, "date_id": 5}],
+    }
+
+    def fake_fetch_rows(_conn, query, _params=None):
+        return next(rows for marker, rows in target_rows.items() if query.rstrip().endswith(marker.split()[-1]))
+
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", fake_fetch_rows)
+    ctx = ImportContext(
+        legacy_conn=None,
+        target_conn=_RecordingConnection(),
+        options=ImportOptions(),
+        backend_contract=BackendContract(
+            historical_item_type_labels=("Charter",),
+            historical_item_type_values=frozenset({"charter"}),
+            source="test",
+        ),
+    )
+    ctx.dates_plan = plan_dates(
+        {5: LegacyDate(5, "Saec. x2", (950, 1000))},
+        [{"id": 1, "date": "s. x2", "date_sort": None}, {"id": 2, "date": "803", "date_sort": None}],
+        [],
+        [],
+        [{"id": 8, "assigned_date_id": None}],
+        [{"id": 1, "hand_id": 8, "date_id": 5, "date_description": "Saec. x2", "evidence": "", "reference": "Ker"}],
+        [{"id": 4, "date": "803"}],
+    )
+
+    counts = import_dates(ctx)
+
+    assert counts["manuscripts_historicalitem"] == 1
+    assert counts["scribes_hand"] == 0
+    assert counts["scribes_handprobabledate"] == 0
+    assert ctx.target_conn.statements == [
+        ("UPDATE manuscripts_historicalitem SET date_id = %s WHERE id = %s AND date_id IS NULL", [(5, 1)])
+    ]
+    assert ctx.phase_warnings == [
+        "Dates phase skipped 1 items that are not in the target database.",
+        "Dates phase skipped 1 scribes that are not in the target database.",
+    ]
+
+
+def test_write_dates_export_lists_each_planned_record_and_its_rule(tmp_path):
+    plan = plan_dates(
+        {1: LegacyDate(1, "Saec. xi1", (1000, 1050)), 5: LegacyDate(5, "Saec. x2", (950, 1000))},
+        [{"id": 1, "date": "803", "date_sort": None}],
+        [],
+        [
+            {
+                "id": 1,
+                "historical_item_id": 1,
+                "date_id": 5,
+                "evidence": "Script",
+                "dubitable": True,
+                "addition": False,
+                "vernacular": False,
+            }
+        ],
+        [{"id": 8, "assigned_date_id": 1}],
+        [{"id": 1, "hand_id": 8, "date_id": 5, "date_description": "", "evidence": "", "reference": "Ker 1957"}],
+        [{"id": 4, "date": "1020s/1030s"}],
+    )
+    path = tmp_path / "run-dates.csv"
+
+    artifact = write_dates_export(path, plan)
+
+    assert path.read_text(encoding="utf-8").splitlines() == [
+        "record,id,rule,date,probable_dates,dating_notes",
+        "item,1,free text,803,Saec. x2,Saec. x2 (doubtful): Script",
+        "hand,8,hand date unchanged,,Saec. x2,Saec. x2 (Ker 1957)",
+        "scribe,4,unread free text,,,Date in v2: 1020s/1030s",
+    ]
+    assert artifact == {
+        "artifact_type": "legacy_dates_plan",
+        "row_count": 3,
+        "reason_counts": {"item: free text": 1, "hand: hand date unchanged": 1, "scribe: unread free text": 1},
+    }
+    assert default_dates_output_path(tmp_path / "run.json") == tmp_path / "run-dates.csv"
+    assert default_dates_output_path(None) is None
