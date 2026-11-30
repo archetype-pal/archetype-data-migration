@@ -704,7 +704,7 @@ def test_import_manuscripts_merges_origins_that_share_an_item_and_place(monkeypa
     ]
 
 
-def test_import_scribes_hands_writes_hand_descriptions_to_their_own_table(monkeypatch):
+def test_import_scribes_hands_leaves_hand_notes_out_of_the_descriptions(monkeypatch):
     fetch_responses = iter(
         [
             [{"id": 1, "name": "Scribe", "scriptorium_id": None}],
@@ -719,9 +719,6 @@ def test_import_scribes_hands_writes_hand_descriptions_to_their_own_table(monkey
                     "assigned_place_id": 3,
                     "label": "Main hand",
                     "display_label": None,
-                    "internal_note": " Checked ",
-                    "display_note": "Upright",
-                    "comments": None,
                     "num": 1,
                 },
                 {
@@ -733,9 +730,6 @@ def test_import_scribes_hands_writes_hand_descriptions_to_their_own_table(monkey
                     "assigned_place_id": None,
                     "label": "Second hand",
                     "display_label": None,
-                    "internal_note": "",
-                    "display_note": "  ",
-                    "comments": None,
                     "num": 2,
                 },
             ],
@@ -780,9 +774,9 @@ def test_import_scribes_hands_writes_hand_descriptions_to_their_own_table(monkey
     assert [hand["id"] for hand in hands] == [10, 11]
     assert [hand["display_order"] for hand in hands] == [1, 2]
     assert all("place" not in hand and "description" not in hand for hand in hands)
-    assert inserted["scribes_handdescription"][1] == [{"hand_id": 10, "content": "Upright\n\nChecked"}]
-    assert result["scribes_handdescription"] == 1
-    assert "scribes_handdescription" in PHASE_TARGET_TABLES["scribes_hands"]
+    assert "scribes_handdescription" not in inserted
+    assert "scribes_handdescription" not in result
+    assert "scribes_handdescription" not in PHASE_TARGET_TABLES["scribes_hands"]
     assert "scribes_handdescription" in REQUIRED_TARGET_TABLES
 
 

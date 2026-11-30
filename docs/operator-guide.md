@@ -76,14 +76,15 @@ Legacy `digipal_cataloguenumber` rows must point at an existing historical item 
 | `03_core_vocabularies` Core Vocabularies | Import stable shared vocabularies before dependent manuscript rows. | digipal_date, digipal_place, digipal_institution, digipal_format, digipal_source, digipal_repository | common_date, common_place, manuscripts_itemformat, manuscripts_bibliographicsource, manuscripts_repository |
 | `04_symbols` Symbol Structure | Import characters, allographs, components, features, and positions before graph annotations. | digipal_character, digipal_ontograph, digipal_ontographtype, digipal_allograph, digipal_component, digipal_feature, digipal_aspect | symbols_structure_character, symbols_structure_allograph, symbols_structure_component, symbols_structure_feature, symbols_structure_position |
 | `05_manuscripts` Manuscripts And Images | Import manuscript hierarchy and IIIF-backed item images. | digipal_currentitem, digipal_historicalitem, digipal_historicalitemtype, digipal_description, digipal_cataloguenumber, digipal_itemorigin, digipal_place, digipal_institution, digipal_itempart, digipal_itempartitem, digipal_image | manuscripts_currentitem, manuscripts_historicalitem, manuscripts_historicalitemdescription, manuscripts_cataloguenumber, manuscripts_historicalitemorigin, manuscripts_itempart, manuscripts_msdescarea, manuscripts_itemimage |
-| `06_scribes_hands` Scribes And Hands | Import scribes, hands, and image-hand links after item parts and images exist. | digipal_scribe, digipal_place, digipal_institution, digipal_script, digipal_hand, digipal_hand_images | scribes_scribe, scribes_script, scribes_hand, scribes_handdescription, scribes_hand_item_part_images |
-| `07_image_text` Image Text | Import non-empty transcription/translation XML as target image text rows. | digipal_text_textcontentxml | manuscripts_imagetext |
-| `08_annotations` Annotations And Graph Details | Import image/text/editorial annotations and graph through tables after symbols, hands, and images. | digipal_annotation, digipal_graph, digipal_idiograph, digipal_graphcomponent, digipal_graphcomponent_features, digipal_graph_aspects | annotations_graph, annotations_graphcomponent, annotations_graphcomponent_features, annotations_graph_positions |
-| `09_publications` Publications And Carousel | Import public CMS records represented in the current application. | blog_blogpost, blog_blogpost_categories, django_content_type, generic_assignedkeyword, generic_keyword, digipal_carouselitem | publications_publication, publications_publication_keywords, publications_carouselitem |
-| `10_pages` Pages And Menu Headings | Map the legacy Mezzanine page tree onto current menu headings, pages, and menu-bar order. | pages_page, pages_richtextpage | pages_menuheading, pages_page, common_appsettings |
-| `11_target_only` Target-Only Current Data | Handle current-only tables without inventing unsupported legacy source mappings. | current-system sources only | common_appsettings, common_editevent, common_sitelabel, manuscripts_historicalitemdateassessment, manuscripts_statustransition, publications_event, publications_partner, worksets_workset |
-| `12_final_validation` Final Validation | Prove the imported target is internally consistent and application-ready. | all mapped legacy tables | all target domain tables |
-| `13_cutover` Deployment Cutover | Promote the validated target database as a deliberate deployment operation. | validated target database | production target database |
+| `06_scribes_hands` Scribes And Hands | Import scribes, hands, and image-hand links after item parts and images exist. | digipal_scribe, digipal_place, digipal_institution, digipal_script, digipal_hand, digipal_hand_images | scribes_scribe, scribes_script, scribes_hand, scribes_hand_item_part_images |
+| `07_hand_descriptions` Hand Descriptions And Notes | Import sourced hand descriptions and keep hand notes staff only, after hands and sources exist. | digipal_handdescription, digipal_hand, digipal_source | scribes_handdescription, scribes_hand |
+| `08_image_text` Image Text | Import non-empty transcription/translation XML as target image text rows. | digipal_text_textcontentxml | manuscripts_imagetext |
+| `09_annotations` Annotations And Graph Details | Import image/text/editorial annotations and graph through tables after symbols, hands, and images. | digipal_annotation, digipal_graph, digipal_idiograph, digipal_graphcomponent, digipal_graphcomponent_features, digipal_graph_aspects | annotations_graph, annotations_graphcomponent, annotations_graphcomponent_features, annotations_graph_positions |
+| `10_publications` Publications And Carousel | Import public CMS records represented in the current application. | blog_blogpost, blog_blogpost_categories, django_content_type, generic_assignedkeyword, generic_keyword, digipal_carouselitem | publications_publication, publications_publication_keywords, publications_carouselitem |
+| `11_pages` Pages And Menu Headings | Map the legacy Mezzanine page tree onto current menu headings, pages, and menu-bar order. | pages_page, pages_richtextpage | pages_menuheading, pages_page, common_appsettings |
+| `12_target_only` Target-Only Current Data | Handle current-only tables without inventing unsupported legacy source mappings. | current-system sources only | common_appsettings, common_editevent, common_sitelabel, manuscripts_historicalitemdateassessment, manuscripts_statustransition, publications_event, publications_partner, worksets_workset |
+| `13_final_validation` Final Validation | Prove the imported target is internally consistent and application-ready. | all mapped legacy tables | all target domain tables |
+| `14_cutover` Deployment Cutover | Promote the validated target database as a deliberate deployment operation. | validated target database | production target database |
 
 ## Phase Details
 
@@ -216,7 +217,26 @@ Validation:
 
 Rollback: Delete hand-image links, hands, and scribes for the phase or restore backup.
 
-### `07_image_text` Image Text
+### `07_hand_descriptions` Hand Descriptions And Notes
+
+Import sourced hand descriptions and keep hand notes staff only, after hands and sources exist.
+
+Importer contract:
+- Preserve ids, hands, and sources for hand descriptions.
+- Convert v2 data-dpt markup to plain HTML: characters bold italic, foreign words and titles italic, superscripts and small caps kept, inline notes as numbered endnotes, and v2 hand and manuscript references as links to /hands/<id> and /manuscripts/<id>.
+- Put a legacy description label on top of its content.
+- Write display notes, internal notes, and comments only to the hand's staff only internal_note, each with its prefix, never to public descriptions.
+- Fill only: add missing descriptions by id and write empty internal notes, so a second run writes nothing; on a database imported before, first delete the old joined note rows.
+- Report rows that cannot be placed and markup without a conversion rule.
+
+Validation:
+- Audit mapping for hand descriptions matches legacy ids.
+- Sampled public hand pages show the sourced descriptions and none of the hand notes.
+- After a reindex, hand search no longer finds hand note text.
+
+Rollback: Delete the phase's hand description rows and clear hand internal notes, or restore target backup.
+
+### `08_image_text` Image Text
 
 Import non-empty transcription/translation XML as target image text rows.
 
@@ -232,7 +252,7 @@ Validation:
 
 Rollback: Delete image text rows imported by the phase or restore target backup.
 
-### `08_annotations` Annotations And Graph Details
+### `09_annotations` Annotations And Graph Details
 
 Import image/text/editorial annotations and graph through tables after symbols, hands, and images.
 
@@ -248,7 +268,7 @@ Validation:
 
 Rollback: Delete graph through rows first, then graph rows for the phase, or restore target backup.
 
-### `09_publications` Publications And Carousel
+### `10_publications` Publications And Carousel
 
 Import public CMS records represented in the current application.
 
@@ -290,7 +310,7 @@ Validation:
 
 Rollback: Delete publication keyword links, publications, and carousel rows for the phase or restore backup.
 
-### `10_pages` Pages And Menu Headings
+### `11_pages` Pages And Menu Headings
 
 Map the legacy Mezzanine page tree onto current menu headings, pages, and menu-bar order.
 
@@ -315,7 +335,7 @@ Validation:
 
 Rollback: Delete the imported pages and menu headings by slug from the artifact, restore sectionOrder, or restore the target backup.
 
-### `11_target_only` Target-Only Current Data
+### `12_target_only` Target-Only Current Data
 
 Handle current-only tables without inventing unsupported legacy source mappings.
 
@@ -333,7 +353,7 @@ Validation:
 
 Rollback: Delete current-only rows created during the phase or restore target backup.
 
-### `12_final_validation` Final Validation
+### `13_final_validation` Final Validation
 
 Prove the imported target is internally consistent and application-ready.
 
@@ -351,7 +371,7 @@ Validation:
 
 Rollback: Restore target backup if validation fails after import phases have committed.
 
-### `13_cutover` Deployment Cutover
+### `14_cutover` Deployment Cutover
 
 Promote the validated target database as a deliberate deployment operation.
 
