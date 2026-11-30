@@ -78,13 +78,14 @@ Legacy `digipal_cataloguenumber` rows must point at an existing historical item 
 | `05_manuscripts` Manuscripts And Images | Import manuscript hierarchy and IIIF-backed item images. | digipal_currentitem, digipal_historicalitem, digipal_historicalitemtype, digipal_description, digipal_cataloguenumber, digipal_itemorigin, digipal_place, digipal_institution, digipal_itempart, digipal_itempartitem, digipal_image | manuscripts_currentitem, manuscripts_historicalitem, manuscripts_historicalitemdescription, manuscripts_cataloguenumber, manuscripts_historicalitemorigin, manuscripts_itempart, manuscripts_msdescarea, manuscripts_itemimage |
 | `06_scribes_hands` Scribes And Hands | Import scribes, hands, and image-hand links after item parts and images exist. | digipal_scribe, digipal_place, digipal_institution, digipal_script, digipal_hand, digipal_hand_images | scribes_scribe, scribes_script, scribes_hand, scribes_handdescription, scribes_hand_item_part_images |
 | `07_dates` Dates | Fill item, hand, and scribe dates, probable dates, and dating notes from legacy date data. | digipal_date, digipal_historicalitem, digipal_dateevidence, digipal_historicalitemdate, digipal_hand, digipal_reference, digipal_scribe | common_date, manuscripts_historicalitem, manuscripts_historicalitemprobabledate, scribes_hand, scribes_handprobabledate, scribes_scribe |
-| `08_image_text` Image Text | Import non-empty transcription/translation XML as target image text rows. | digipal_text_textcontentxml | manuscripts_imagetext |
-| `09_annotations` Annotations And Graph Details | Import image/text/editorial annotations and graph through tables after symbols, hands, and images. | digipal_annotation, digipal_graph, digipal_idiograph, digipal_graphcomponent, digipal_graphcomponent_features, digipal_graph_aspects | annotations_graph, annotations_graphcomponent, annotations_graphcomponent_features, annotations_graph_positions |
-| `10_publications` Publications And Carousel | Import public CMS records represented in the current application. | blog_blogpost, blog_blogpost_categories, django_content_type, generic_assignedkeyword, generic_keyword, digipal_carouselitem | publications_publication, publications_publication_keywords, publications_carouselitem |
-| `11_pages` Pages And Menu Headings | Map the legacy Mezzanine page tree onto current menu headings, pages, and menu-bar order. | pages_page, pages_richtextpage | pages_menuheading, pages_page, common_appsettings |
-| `12_target_only` Target-Only Current Data | Handle current-only tables without inventing unsupported legacy source mappings. | current-system sources only | common_appsettings, common_editevent, common_sitelabel, manuscripts_historicalitemdateassessment, manuscripts_statustransition, publications_event, publications_partner, worksets_workset |
-| `13_final_validation` Final Validation | Prove the imported target is internally consistent and application-ready. | all mapped legacy tables | all target domain tables |
-| `14_cutover` Deployment Cutover | Promote the validated target database as a deliberate deployment operation. | validated target database | production target database |
+| `08_texts` Texts | Import legacy texts and the links that place them in item parts, with their text and copy dates. | digipal_text, digipal_textitempart, digipal_date | manuscripts_text, manuscripts_textitempart, common_date |
+| `09_image_text` Image Text | Import non-empty transcription/translation XML as target image text rows. | digipal_text_textcontentxml | manuscripts_imagetext |
+| `10_annotations` Annotations And Graph Details | Import image/text/editorial annotations and graph through tables after symbols, hands, and images. | digipal_annotation, digipal_graph, digipal_idiograph, digipal_graphcomponent, digipal_graphcomponent_features, digipal_graph_aspects | annotations_graph, annotations_graphcomponent, annotations_graphcomponent_features, annotations_graph_positions |
+| `11_publications` Publications And Carousel | Import public CMS records represented in the current application. | blog_blogpost, blog_blogpost_categories, django_content_type, generic_assignedkeyword, generic_keyword, digipal_carouselitem | publications_publication, publications_publication_keywords, publications_carouselitem |
+| `12_pages` Pages And Menu Headings | Map the legacy Mezzanine page tree onto current menu headings, pages, and menu-bar order. | pages_page, pages_richtextpage | pages_menuheading, pages_page, common_appsettings |
+| `13_target_only` Target-Only Current Data | Handle current-only tables without inventing unsupported legacy source mappings. | current-system sources only | common_appsettings, common_editevent, common_sitelabel, manuscripts_historicalitemdateassessment, manuscripts_statustransition, publications_event, publications_partner, worksets_workset |
+| `14_final_validation` Final Validation | Prove the imported target is internally consistent and application-ready. | all mapped legacy tables | all target domain tables |
+| `15_cutover` Deployment Cutover | Promote the validated target database as a deliberate deployment operation. | validated target database | production target database |
 
 ## Phase Details
 
@@ -241,7 +242,25 @@ Validation:
 
 Rollback: Restore the target backup; the phase only fills empty fields, so it can run again after a fix.
 
-### `08_image_text` Image Text
+### `08_texts` Texts
+
+Import legacy texts and the links that place them in item parts, with their text and copy dates.
+
+Importer contract:
+- Preserve ids for texts and text links.
+- Fill only empty fields and missing rows, so a second run writes nothing and the phase can fill a database imported before.
+- Match or create the text date from the legacy free text date, and the copy date from the link's date, the way the dates phase does; leave a date that is undated or has no readable years empty and count it in the phase warnings.
+- Write the words of a text date left empty into the text's dating notes as "Date in v2: <label>", only when the notes are empty; a copy date left empty has no notes to go to.
+- Skip, with a warning, a text whose id or name another target text already uses, a link whose id or item part and text another link already uses, and a link whose item part is missing.
+- Reset the text and text link id sequences after inserting.
+
+Validation:
+- Audit mappings for texts and text links match accepted warnings.
+- A second run of the phase writes no rows.
+
+Rollback: Delete the text links, then the texts, or restore the target backup.
+
+### `09_image_text` Image Text
 
 Import non-empty transcription/translation XML as target image text rows.
 
@@ -257,7 +276,7 @@ Validation:
 
 Rollback: Delete image text rows imported by the phase or restore target backup.
 
-### `09_annotations` Annotations And Graph Details
+### `10_annotations` Annotations And Graph Details
 
 Import image/text/editorial annotations and graph through tables after symbols, hands, and images.
 
@@ -273,7 +292,7 @@ Validation:
 
 Rollback: Delete graph through rows first, then graph rows for the phase, or restore target backup.
 
-### `10_publications` Publications And Carousel
+### `11_publications` Publications And Carousel
 
 Import public CMS records represented in the current application.
 
@@ -315,7 +334,7 @@ Validation:
 
 Rollback: Delete publication keyword links, publications, and carousel rows for the phase or restore backup.
 
-### `11_pages` Pages And Menu Headings
+### `12_pages` Pages And Menu Headings
 
 Map the legacy Mezzanine page tree onto current menu headings, pages, and menu-bar order.
 
@@ -340,7 +359,7 @@ Validation:
 
 Rollback: Delete the imported pages and menu headings by slug from the artifact, restore sectionOrder, or restore the target backup.
 
-### `12_target_only` Target-Only Current Data
+### `13_target_only` Target-Only Current Data
 
 Handle current-only tables without inventing unsupported legacy source mappings.
 
@@ -358,7 +377,7 @@ Validation:
 
 Rollback: Delete current-only rows created during the phase or restore target backup.
 
-### `13_final_validation` Final Validation
+### `14_final_validation` Final Validation
 
 Prove the imported target is internally consistent and application-ready.
 
@@ -376,7 +395,7 @@ Validation:
 
 Rollback: Restore target backup if validation fails after import phases have committed.
 
-### `14_cutover` Deployment Cutover
+### `15_cutover` Deployment Cutover
 
 Promote the validated target database as a deliberate deployment operation.
 

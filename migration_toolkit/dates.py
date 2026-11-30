@@ -326,7 +326,7 @@ def _ref_sort(ref: DateRef, dates: Mapping[int, LegacyDate]) -> tuple[int, int, 
     return (date.years[0], date.years[1], date.label) if date else (0, 0, "")
 
 
-def _usable(ref: DateRef, dates: Mapping[int, LegacyDate], known: set[str]) -> bool:
+def is_usable(ref: DateRef, dates: Mapping[int, LegacyDate], known: set[str]) -> bool:
     if isinstance(ref, FreeDate):
         if is_undated(ref.label) or len(ref.label) > DATE_LABEL_LENGTH:
             return False
@@ -341,7 +341,7 @@ def _evidence_ref(row: Mapping[str, Any]) -> DateRef | None:
     return FreeDate(label, date_years(label)) if label else None
 
 
-def _free_text(label: Any, sort_text: Any = None) -> FreeDate | None:
+def free_date(label: Any, sort_text: Any = None) -> FreeDate | None:
     text = _clean(label)
     if not text:
         return None
@@ -358,7 +358,7 @@ def _add_probable(
     taken = {_ref_key(exclude, dates)} if exclude is not None else set()
     for ref in refs:
         key = _ref_key(ref, dates)
-        if not _usable(ref, dates, known):
+        if not is_usable(ref, dates, known):
             plan.left_out.append(ref_label(ref, dates))
         elif key not in taken:
             taken.add(key)
@@ -376,7 +376,7 @@ def _plan_item(
     plan = DatePlan("item", int(item["id"]))
     evidence = sorted(evidence, key=lambda row: (not row["is_firm_date"], row["id"]))
     linked = sorted(linked, key=lambda row: (bool(row["addition"]), row["id"]))
-    free = _free_text(item["date"], item.get("date_sort"))
+    free = free_date(item["date"], item.get("date_sort"))
 
     candidates: list[tuple[str, DateRef]] = [
         ("firm evidence", ref) for row in evidence if row["is_firm_date"] and (ref := _evidence_ref(row)) is not None
@@ -386,12 +386,12 @@ def _plan_item(
     candidates.extend(
         ("linked date", int(row["date_id"])) for row in linked if not row["addition"] and not row["dubitable"]
     )
-    chosen = next(((rule, ref) for rule, ref in candidates if _usable(ref, dates, known)), None)
+    chosen = next(((rule, ref) for rule, ref in candidates if is_usable(ref, dates, known)), None)
     if chosen is not None:
         plan.rule, plan.date = chosen
     elif free is not None:
         plan.rule = "undated" if is_undated(free.label) else "unread free text"
-    if free is not None and not _usable(free, dates, known):
+    if free is not None and not is_usable(free, dates, known):
         plan.left_out.append(free.label)
 
     others = [ref for row in evidence if (ref := _evidence_ref(row)) is not None]
@@ -404,7 +404,7 @@ def _plan_item(
     for row in evidence:
         ref = _evidence_ref(row)
         text = _clean(row["evidence"])
-        if text or (ref is not None and not _usable(ref, dates, known)):
+        if text or (ref is not None and not is_usable(ref, dates, known)):
             plan.notes.append(_line(ref_label(ref, dates) if ref is not None else "", text))
     for row in linked:
         ref = int(row["date_id"])
@@ -412,7 +412,7 @@ def _plan_item(
         head = ("Addition, " if row["addition"] else "") + ref_label(ref, dates)
         head += f" ({', '.join(flags)})" if flags else ""
         text = _clean(row["evidence"])
-        if row["addition"] or flags or text or not _usable(ref, dates, known):
+        if row["addition"] or flags or text or not is_usable(ref, dates, known):
             plan.notes.append(_line(head, text))
     plan.notes = list(dict.fromkeys(plan.notes))
     return plan
@@ -447,11 +447,11 @@ def _plan_hand(
 
 
 def _plan_scribe(scribe: Mapping[str, Any], dates: Mapping[int, LegacyDate], known: set[str]) -> DatePlan | None:
-    free = _free_text(scribe["date"])
+    free = free_date(scribe["date"])
     if free is None:
         return None
     plan = DatePlan("scribe", int(scribe["id"]))
-    if _usable(free, dates, known):
+    if is_usable(free, dates, known):
         plan.rule, plan.date = "free text", free
     else:
         plan.rule = "undated" if is_undated(free.label) else "unread free text"
@@ -498,13 +498,13 @@ def plan_dates(
     return DatesPlan(dict(dates), item_plans, hand_plans, scribe_plans, unread)
 
 
-class _Resolver:
-    def __init__(self, dates: Mapping[int, str], writes: DateWrites) -> None:
+class DateResolver:
+    def __init__(self, dates: Mapping[int, str]) -> None:
         self.labels = dict(dates)
         self.by_key: dict[str, int] = {}
         for date_id in sorted(dates):
             self.by_key.setdefault(label_key(dates[date_id]), date_id)
-        self.writes = writes
+        self.new_dates: dict[str, FreeDate] = {}
 
     def key(self, ref: DateRef | int) -> str | None:
         if isinstance(ref, FreeDate):
@@ -517,11 +517,11 @@ class _Resolver:
         key = label_key(ref.label)
         if key in self.by_key:
             return self.by_key[key]
-        if key in self.writes.new_dates:
+        if key in self.new_dates:
             return key
         if ref.years is None:
             return None
-        self.writes.new_dates[key] = ref
+        self.new_dates[key] = ref
         return key
 
 
@@ -530,7 +530,7 @@ def _links(
     refs: Iterable[DateRef],
     taken: set[str],
     existing: set[tuple[int, int]],
-    resolver: _Resolver,
+    resolver: DateResolver,
     writes: DateWrites,
 ) -> list[tuple[int, TargetRef]]:
     links = []
@@ -559,8 +559,8 @@ def _by_owner(links: Iterable[tuple[int, int]]) -> dict[int, set[int]]:
 
 
 def plan_date_writes(plan: DatesPlan, target: TargetDates) -> DateWrites:
-    writes = DateWrites()
-    resolver = _Resolver(target.dates, writes)
+    resolver = DateResolver(target.dates)
+    writes = DateWrites(new_dates=resolver.new_dates)
     item_links = _by_owner(target.item_links)
     hand_links = _by_owner(target.hand_links)
     for item in plan.items:

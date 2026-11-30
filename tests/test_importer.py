@@ -26,6 +26,7 @@ from migration_toolkit.importer import (
     PhaseResult,
     PublicationGraphLinkTarget,
     apply_date_writes,
+    apply_text_writes,
     audit_failure_summary,
     carousel_image_path,
     carousel_image_path_profile,
@@ -48,6 +49,7 @@ from migration_toolkit.importer import (
     import_publications,
     import_report_to_dict,
     import_scribes_hands,
+    import_texts,
     legacy_image_path,
     legacy_publication_url_rewrite_map,
     origin_place_profile,
@@ -61,6 +63,7 @@ from migration_toolkit.importer import (
     rewrite_legacy_publication_links,
     source_profile_blockers,
     source_profile_warnings,
+    texts_plan_warnings,
     unsupported_catalogue_number_count,
     unsupported_catalogue_number_export_to_dict,
     unsupported_description_count,
@@ -71,6 +74,7 @@ from migration_toolkit.importer import (
     write_unsupported_description_export,
 )
 from migration_toolkit.pages import plan_pages
+from migration_toolkit.texts import TextWrites, plan_texts
 
 
 def test_expand_phases_defaults_to_full_order():
@@ -2299,3 +2303,177 @@ def test_write_dates_export_lists_each_planned_record_and_its_rule(tmp_path):
     }
     assert default_dates_output_path(tmp_path / "run.json") == tmp_path / "run-dates.csv"
     assert default_dates_output_path(None) is None
+
+
+def test_the_texts_phase_runs_after_dates_and_copies_both_legacy_tables():
+    assert PHASE_ORDER.index("texts") == PHASE_ORDER.index("dates") + 1
+    assert PHASE_TARGET_TABLES["texts"] == ()
+    assert {"manuscripts_text", "manuscripts_textitempart"} <= REQUIRED_TARGET_TABLES
+    assert {"manuscripts_text", "manuscripts_textitempart"} <= set(TARGET_DOMAIN_TABLES)
+    assert {"digipal_text", "digipal_textitempart"} <= REQUIRED_LEGACY_TABLES
+    assert "FROM digipal_text" in SOURCE_COUNT_SQL["texts"]["manuscripts_text"]
+    assert "FROM digipal_textitempart" in SOURCE_COUNT_SQL["texts"]["manuscripts_textitempart"]
+
+
+def test_apply_text_writes_keeps_ids_fills_only_empty_fields_and_resets_the_sequences(monkeypatch):
+    reset = []
+    monkeypatch.setattr("migration_toolkit.importer.reset_sequences", lambda _conn, tables: reset.append(tables))
+    conn = _RecordingConnection()
+    writes = TextWrites(
+        new_dates={"1053x1066": FreeDate("1053x1066", (1053, 1066))},
+        new_texts=[(1, "charter S. 2", "1053x1066", ""), (3, "charter S. 3", None, "Date in v2: Unknown")],
+        text_dates={2: 7},
+        text_notes={2: "Date in v2: undated", 4: "Date in v2: Unknown"},
+        new_links=[(11, 1, 5, 9, "fol. 2r")],
+        link_copy_dates={10: "1053x1066"},
+        link_loci={12: "fol. 3v"},
+    )
+
+    counts = apply_text_writes(conn, writes)
+
+    assert conn.statements == [
+        (
+            "INSERT INTO common_date (date, min_weight, max_weight) VALUES (%s, %s, %s) RETURNING id",
+            ("1053x1066", 1053, 1066),
+        ),
+        (
+            "INSERT INTO manuscripts_text (id, name, date_id, dating_notes) VALUES (%s, %s, %s, %s)",
+            [(1, "charter S. 2", 501, ""), (3, "charter S. 3", None, "Date in v2: Unknown")],
+        ),
+        ("UPDATE manuscripts_text SET date_id = %s WHERE id = %s AND date_id IS NULL", [(7, 2)]),
+        (
+            "UPDATE manuscripts_text SET dating_notes = %s WHERE id = %s AND dating_notes = ''",
+            [("Date in v2: undated", 2), ("Date in v2: Unknown", 4)],
+        ),
+        (
+            "INSERT INTO manuscripts_textitempart (id, text_id, item_part_id, copy_date_id, locus) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            [(11, 1, 5, 9, "fol. 2r")],
+        ),
+        (
+            "UPDATE manuscripts_textitempart SET copy_date_id = %s WHERE id = %s AND copy_date_id IS NULL",
+            [(501, 10)],
+        ),
+        ("UPDATE manuscripts_textitempart SET locus = %s WHERE id = %s AND locus = ''", [("fol. 3v", 12)]),
+    ]
+    assert reset == [("manuscripts_text", "manuscripts_textitempart")]
+    assert counts == {"common_date": 1, "manuscripts_text": 4, "manuscripts_textitempart": 3}
+
+
+def test_import_texts_warns_about_skipped_rows(monkeypatch):
+    target_rows = {
+        "FROM common_date": [],
+        "FROM manuscripts_text": [{"id": 1, "name": "Another text", "date_id": None, "dating_notes": ""}],
+        "FROM manuscripts_textitempart": [],
+        "FROM manuscripts_itempart": [{"id": 5}],
+    }
+
+    def fake_fetch_rows(_conn, query, _params=None):
+        return target_rows[next(marker for marker in target_rows if query.endswith(marker.split()[-1]))]
+
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", fake_fetch_rows)
+    monkeypatch.setattr("migration_toolkit.importer.reset_sequences", lambda *_args: 0)
+    ctx = ImportContext(
+        legacy_conn=None,
+        target_conn=_RecordingConnection(),
+        options=ImportOptions(),
+        backend_contract=BackendContract(
+            historical_item_type_labels=("Charter",),
+            historical_item_type_values=frozenset({"charter"}),
+            source="test",
+        ),
+    )
+    ctx.texts_plan = plan_texts(
+        [],
+        [
+            {"id": 1, "name": "charter S. 1", "date": None, "date_sort": None},
+            {"id": 2, "name": "charter S. 2", "date": None, "date_sort": None},
+        ],
+        [
+            {"id": 10, "text_id": 1, "item_part_id": 5, "date": None, "locus": None},
+            {"id": 11, "text_id": 2, "item_part_id": 6, "date": None, "locus": None},
+        ],
+    )
+
+    counts = import_texts(ctx)
+
+    assert counts == {"common_date": 0, "manuscripts_text": 1, "manuscripts_textitempart": 0}
+    assert ctx.phase_warnings == [
+        "Texts phase skipped 1 texts whose id or name another text already uses in the target database.",
+        "Texts phase skipped 1 text links whose id or item part and text another link already uses, or whose "
+        "text was skipped.",
+        "Texts phase skipped 1 text links whose item part is not in the target database.",
+    ]
+
+
+def test_import_texts_writes_unread_text_dates_into_empty_dating_notes(monkeypatch):
+    target_rows = {
+        "FROM common_date": [],
+        "FROM manuscripts_text": [
+            {"id": 1, "name": "charter S. 1", "date_id": None, "dating_notes": ""},
+            {"id": 2, "name": "charter S. 2", "date_id": None, "dating_notes": "Typed by an editor."},
+        ],
+        "FROM manuscripts_textitempart": [],
+        "FROM manuscripts_itempart": [{"id": 5}],
+    }
+
+    def fake_fetch_rows(_conn, query, _params=None):
+        return target_rows[next(marker for marker in target_rows if query.endswith(marker.split()[-1]))]
+
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", fake_fetch_rows)
+    monkeypatch.setattr("migration_toolkit.importer.reset_sequences", lambda *_args: 0)
+    conn = _RecordingConnection()
+    ctx = ImportContext(
+        legacy_conn=None,
+        target_conn=conn,
+        options=ImportOptions(),
+        backend_contract=BackendContract(
+            historical_item_type_labels=("Charter",),
+            historical_item_type_values=frozenset({"charter"}),
+            source="test",
+        ),
+    )
+    ctx.texts_plan = plan_texts(
+        [],
+        [
+            {"id": 1, "name": "charter S. 1", "date": "Unknown", "date_sort": None},
+            {"id": 2, "name": "charter S. 2", "date": "Unknown", "date_sort": None},
+            {"id": 3, "name": "charter S. 3", "date": "undated", "date_sort": None},
+        ],
+        [{"id": 10, "text_id": 3, "item_part_id": 5, "date": "undated", "locus": None}],
+    )
+
+    counts = import_texts(ctx)
+
+    assert conn.statements == [
+        (
+            "INSERT INTO manuscripts_text (id, name, date_id, dating_notes) VALUES (%s, %s, %s, %s)",
+            [(3, "charter S. 3", None, "Date in v2: undated")],
+        ),
+        (
+            "UPDATE manuscripts_text SET dating_notes = %s WHERE id = %s AND dating_notes = ''",
+            [("Date in v2: Unknown", 1)],
+        ),
+        (
+            "INSERT INTO manuscripts_textitempart (id, text_id, item_part_id, copy_date_id, locus) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            [(10, 3, 5, None, "")],
+        ),
+    ]
+    assert counts == {"common_date": 0, "manuscripts_text": 2, "manuscripts_textitempart": 1}
+
+
+def test_texts_plan_warnings_count_the_text_and_copy_dates_left_empty():
+    plan = plan_texts(
+        ["Saec. xi1"],
+        [{"id": 1, "name": "charter S. 1", "date": "Unknown", "date_sort": None}],
+        [
+            {"id": 10, "text_id": 1, "item_part_id": 5, "date": "undated", "locus": None},
+            {"id": 11, "text_id": 1, "item_part_id": 6, "date": "s. xi1", "locus": None},
+        ],
+    )
+
+    assert texts_plan_warnings(plan) == [
+        "Texts phase leaves 1 text dates empty because they are undated or have no readable years: Unknown",
+        "Texts phase leaves 1 copy dates empty because they are undated or have no readable years: undated",
+    ]

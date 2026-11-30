@@ -621,6 +621,28 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         compare_counts=False,
     ),
     EntityMapping(
+        key="texts",
+        title="Texts",
+        legacy_table="digipal_text",
+        target_table="manuscripts_text",
+        category="manuscripts",
+        strategy="id-preserved",
+        notes=(
+            "The texts phase copies each legacy text with its id and name. The text date is matched or read from the "
+            "legacy free text date. When it is undated or has no readable years, it stays empty and its words go into "
+            "the text's dating notes."
+        ),
+    ),
+    EntityMapping(
+        key="text_item_parts",
+        title="Texts in item parts",
+        legacy_table="digipal_textitempart",
+        target_table="manuscripts_textitempart",
+        category="manuscripts",
+        strategy="id-preserved",
+        notes="The texts phase copies each legacy text link with its id, text, item part, copy date, and locus.",
+    ),
+    EntityMapping(
         key="scribes",
         title="Scribes",
         legacy_table="digipal_scribe",
