@@ -39,6 +39,7 @@ from migration_toolkit.importer import (
     import_core_vocabularies,
     import_image_text,
     import_manuscripts,
+    import_pages,
     import_publications,
     import_report_to_dict,
     import_scribes_hands,
@@ -63,6 +64,7 @@ from migration_toolkit.importer import (
     write_unsupported_catalogue_number_export,
     write_unsupported_description_export,
 )
+from migration_toolkit.pages import plan_pages
 
 
 def test_expand_phases_defaults_to_full_order():
@@ -2011,3 +2013,23 @@ def test_assign_hand_display_orders_numbers_each_part_like_backend_migration():
     ]
     assign_hand_display_orders(hands)
     assert {h["id"]: h["display_order"] for h in hands} == {2: 1, 1: 2, 3: 3, 4: 1}
+
+
+def test_import_pages_leaves_a_non_list_section_order_alone(monkeypatch):
+    monkeypatch.setattr("migration_toolkit.importer.legacy_pages_plan", lambda *_args: plan_pages([]))
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr("migration_toolkit.importer.insert_rows", lambda _conn, _query, rows: len(list(rows)))
+    monkeypatch.setattr("migration_toolkit.importer.optional_scalar", lambda *_args: json.dumps({"about": 1}))
+    ctx = ImportContext(
+        legacy_conn=None,
+        target_conn=None,
+        options=ImportOptions(),
+        backend_contract=BackendContract(
+            historical_item_type_labels=("Charter",),
+            historical_item_type_values=frozenset({"charter"}),
+            source="test",
+        ),
+    )
+
+    assert import_pages(ctx)["common_appsettings"] == 0
+    assert "is not a list" in ctx.phase_warnings[0]
