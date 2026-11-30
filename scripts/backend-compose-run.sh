@@ -40,9 +40,13 @@ compose_cmd=(
 # A source mapping file outside this repo is mounted read-only; inside the repo it is
 # already visible under /migration.
 if [[ -n "${SOURCE_MAPPING_PATH:-}" ]]; then
-  mapping_abs="$(cd "$(dirname "$SOURCE_MAPPING_PATH")" && pwd)/$(basename "$SOURCE_MAPPING_PATH")"
-  if [[ ! -f "$mapping_abs" ]]; then
+  if [[ ! -f "$SOURCE_MAPPING_PATH" ]]; then
     echo "SOURCE_MAPPING_PATH not found: $SOURCE_MAPPING_PATH" >&2
+    exit 2
+  fi
+  mapping_abs="$(cd "$(dirname "$SOURCE_MAPPING_PATH")" && pwd)/$(basename "$SOURCE_MAPPING_PATH")"
+  if [[ "$mapping_abs" == *:* ]]; then
+    echo "SOURCE_MAPPING_PATH must not contain ':' (it is mounted as a docker volume): $mapping_abs" >&2
     exit 2
   fi
   if [[ "$mapping_abs" == "$migration_repo"/* ]]; then

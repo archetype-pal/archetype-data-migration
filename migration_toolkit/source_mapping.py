@@ -259,3 +259,87 @@ def load_source_mapping(path: Path | str | None = None) -> SourceMapping:
     except json.JSONDecodeError as exc:
         raise SourceMappingError(f"Source mapping {mapping_path} is not valid JSON: {exc}") from exc
     return parse_source_mapping(data, path=str(mapping_path), sha256=hashlib.sha256(raw).hexdigest())
+
+
+ITEM_PART_LINKS_SQL = """
+    SELECT id, item_part_id, historical_item_id, locus
+    FROM digipal_itempartitem
+    WHERE item_part_id IS NOT NULL
+    ORDER BY item_part_id, id
+"""
+
+
+def resolve_item_part_links(
+    item_part_ids: list[int], link_rows: list[dict[str, Any]], links: ItemPartLinks
+) -> dict[str, Any]:
+    """Choose one historical item link per legacy item part.
+
+    Returns ``chosen`` (part id -> kept link row, or None for an unlinked part) and the review
+    lists: collapsed exact duplicates, parts with several distinct items (kept + dropped links),
+    unlinked parts, and ``errors`` that block the import under the configured policies.
+    """
+
+    by_part: dict[int, list[dict[str, Any]]] = {}
+    for row in link_rows:
+        by_part.setdefault(int(row["item_part_id"]), []).append(row)
+
+    chosen: dict[int, dict[str, Any] | None] = {}
+    exact_duplicates: list[dict[str, Any]] = []
+    multiple: list[dict[str, Any]] = []
+    unlinked: list[int] = []
+    errors: list[str] = []
+    for part_id in item_part_ids:
+        rows = sorted(by_part.get(part_id, []), key=lambda row: int(row["id"]))
+        if not rows:
+            unlinked.append(part_id)
+            chosen[part_id] = None
+            continue
+        distinct: dict[Any, dict[str, Any]] = {}
+        for row in rows:
+            first = distinct.setdefault(row["historical_item_id"], row)
+            if first is not row:
+                exact_duplicates.append(
+                    {"item_part_id": part_id, "kept_link_id": first["id"], "dropped_link_id": row["id"]}
+                )
+        candidates = list(distinct.values())
+        if len(candidates) == 1:
+            chosen[part_id] = candidates[0]
+            continue
+        override = links.historical_item_by_item_part.get(part_id)
+        if override is not None:
+            kept = next((row for row in candidates if row["historical_item_id"] == override), None)
+            if kept is None:
+                errors.append(f"item_part_links override for item part {part_id}: {override} is not one of its links")
+                kept = candidates[0]
+            reason = "override"
+        else:
+            kept, reason = candidates[0], "first"
+            if links.multiple_links_policy == "fail":
+                errors.append(f"Item part {part_id} is linked to several historical items")
+        chosen[part_id] = kept
+        multiple.append(
+            {
+                "item_part_id": part_id,
+                "reason": reason,
+                "kept": {"link_id": kept["id"], "historical_item_id": kept["historical_item_id"]},
+                "dropped": [
+                    {"link_id": row["id"], "historical_item_id": row["historical_item_id"]}
+                    for row in candidates
+                    if row is not kept
+                ],
+            }
+        )
+    multiple_ids = {entry["item_part_id"] for entry in multiple}
+    for part_id in sorted(set(links.historical_item_by_item_part) - multiple_ids):
+        errors.append(
+            f"item_part_links override for item part {part_id} does not apply: it is not linked to several items"
+        )
+    if unlinked and links.unlinked_policy == "fail":
+        errors.append(f"{len(unlinked)} item part(s) have no historical item link")
+    return {
+        "chosen": chosen,
+        "exact_duplicates": exact_duplicates,
+        "multiple": multiple,
+        "unlinked": unlinked,
+        "errors": errors,
+    }

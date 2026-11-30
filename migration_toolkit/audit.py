@@ -22,9 +22,11 @@ from migration_toolkit.source_mapping import (
     BUILTIN_CHARACTER_TYPES,
     BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID,
     DEFAULT_SOURCE_MAPPING,
+    ITEM_PART_LINKS_SQL,
     SourceMapping,
     SourceMappingError,
     load_source_mapping,
+    resolve_item_part_links,
 )
 
 DEFAULT_POSTGRES_HOST = "postgres"
@@ -2003,6 +2005,38 @@ def check_item_image_fields(
     )
 
 
+def check_item_part_historical_items(
+    legacy_conn: Connection[Any], target_conn: Connection[Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> CheckResult:
+    part_ids = [int(row["id"]) for row in _dict_rows(legacy_conn, "SELECT id FROM digipal_itempart ORDER BY id")]
+    resolved = resolve_item_part_links(part_ids, _dict_rows(legacy_conn, ITEM_PART_LINKS_SQL), mapping.item_part_links)
+    target = {
+        int(row["id"]): row["historical_item_id"]
+        for row in _dict_rows(target_conn, "SELECT id, historical_item_id FROM manuscripts_itempart")
+    }
+    placeholder_id = mapping.item_part_links.placeholder_id
+    problems = []
+    for part_id in part_ids:
+        link = resolved["chosen"][part_id]
+        expected = link["historical_item_id"] if link else placeholder_id
+        if part_id in target and target[part_id] != expected:
+            problems.append({"id": part_id, "expected": expected, "actual": target[part_id]})
+    if problems:
+        return CheckResult(
+            key="item_part_historical_items",
+            title="Item part historical items",
+            status="fail",
+            summary=(f"{len(problems)} item part(s) link a different historical item than the source mapping chooses."),
+            details=problems[:20],
+        )
+    return CheckResult(
+        key="item_part_historical_items",
+        title="Item part historical items",
+        status="ok",
+        summary=f"All {len(part_ids)} item part(s) link the historical item the source mapping chooses.",
+    )
+
+
 def _audited_historical_item_type(
     legacy_type: str | None,
     *,
@@ -2824,6 +2858,7 @@ def run_audit(
             check_repository_fields(legacy_conn, target_conn, source_mapping),
             check_current_item_fields(legacy_conn, target_conn),
             check_item_image_fields(legacy_conn, target_conn, source_mapping),
+            check_item_part_historical_items(legacy_conn, target_conn, source_mapping),
             check_historical_item_types(legacy_conn, target_conn, backend_contract),
             check_character_types(legacy_conn, target_conn, source_mapping),
             check_site_label_keys(target_conn),

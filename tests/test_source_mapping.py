@@ -162,7 +162,7 @@ def test_audit_item_images_follow_path_overrides(monkeypatch):
 
 from migration_toolkit.audit import ENTITY_MAPPINGS, entity_mappings_for_source  # noqa: E402
 from migration_toolkit.importer import resolve_item_part_links  # noqa: E402
-from migration_toolkit.source_mapping import ItemPartLinks, PlaceholderHistoricalItem  # noqa: E402
+from migration_toolkit.source_mapping import ItemPartLinks, PlaceholderHistoricalItem, SourceMapping  # noqa: E402
 
 LINKS = [
     {"id": 10, "item_part_id": 1, "historical_item_id": 100, "locus": ""},
@@ -247,3 +247,44 @@ def test_audit_allows_placeholder_historical_item_only_when_configured():
     assert -1 in by_key["historical_items"].allowed_extra_target_ids
     default = {m.key: m for m in entity_mappings_for_source(ENTITY_MAPPINGS, parse_source_mapping({}))}
     assert -1 not in default["historical_items"].allowed_extra_target_ids
+
+
+def test_resolve_item_part_links_rejects_overrides_that_do_not_apply():
+    links = ItemPartLinks(multiple_links_policy="first", historical_item_by_item_part={1: 100, 99: 5})
+    errors = resolve_item_part_links([1, 2], LINKS, links)["errors"]
+    assert len(errors) == 2  # part 1 has a single item, part 99 does not exist
+
+
+def test_item_part_link_profile_blocks_placeholder_id_used_by_legacy(monkeypatch):
+    from migration_toolkit.importer import item_part_link_profile, source_profile_blockers
+
+    rows = iter(([{"id": 1}, {"id": 2}, {"id": 3}], LINKS))
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", lambda *_args, **_kwargs: next(rows))
+    monkeypatch.setattr("migration_toolkit.importer.scalar", lambda *_args, **_kwargs: 1)
+    mapping = SourceMapping(item_part_links=PLACEHOLDER)
+    counts = {"text_only": 0, "neither_link": 0, "dangling_historical_item": 0}
+    profile = {
+        "item_part_links": item_part_link_profile(None, mapping),
+        "description_relationships": {"counts": counts},
+    }
+
+    assert "already a legacy historical item" in profile["item_part_links"]["errors"][0]
+    assert any("item_part_links" in b for b in source_profile_blockers(profile, ("manuscripts",)))
+
+
+def test_audit_item_part_historical_items_follow_resolved_links(monkeypatch):
+    from migration_toolkit.audit import check_item_part_historical_items
+
+    def run(target):
+        rows = iter(([{"id": 1}, {"id": 2}, {"id": 3}], LINKS, target))
+        monkeypatch.setattr("migration_toolkit.audit._dict_rows", lambda conn, query, params=None: next(rows))
+        return check_item_part_historical_items(None, None, SourceMapping(item_part_links=PLACEHOLDER))
+
+    good = [
+        {"id": 1, "historical_item_id": 100},
+        {"id": 2, "historical_item_id": 201},
+        {"id": 3, "historical_item_id": -1},
+    ]
+    assert run(good).status == "ok"
+    bad = [dict(good[0]), {"id": 2, "historical_item_id": 200}, dict(good[2])]
+    assert run(bad).details == [{"id": 2, "expected": 201, "actual": 200}]
