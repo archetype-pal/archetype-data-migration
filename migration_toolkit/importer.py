@@ -42,6 +42,16 @@ from migration_toolkit.backend_contract import (
     load_backend_contract,
 )
 from migration_toolkit.carousel import CarouselImagePathError, CarouselTitleError, carousel_image_path, carousel_title
+from migration_toolkit.source_mapping import (
+    BUILTIN_CHARACTER_TYPES,
+    BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID,
+    DEFAULT_SOURCE_MAPPING,
+    ITEM_PART_LINKS_SQL,
+    SourceMapping,
+    SourceMappingError,
+    load_source_mapping,
+    resolve_item_part_links,
+)
 
 
 class LegacyMigrationImportError(RuntimeError):
@@ -98,20 +108,9 @@ CAROUSEL_LEGACY_MANUSCRIPT_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 CAROUSEL_LEGACY_SEARCH_PATH = "/digipal/search/facets"
-REVIEWED_CHARACTER_TYPES = frozenset(
-    {
-        "letter",
-        "abbreviation",
-        "character-sequence",
-        "punctuation",
-        "accent",
-    }
-)
-REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID = {
-    3: "CAM",
-    8: "PMFED",
-    11: "LTNA",
-}
+# Built-in defaults; a source mapping file (migration_toolkit.source_mapping) replaces them.
+REVIEWED_CHARACTER_TYPES = frozenset(BUILTIN_CHARACTER_TYPES)
+REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID = dict(BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID)
 DEFAULT_HISTORICAL_ITEM_TYPE_VALUES = backend_choice_values(DEFAULT_HISTORICAL_ITEM_TYPE_LABELS)
 CAROUSEL_CURRENT_ABOUT_PATH = "/about/about-models-of-authority"
 CAROUSEL_LEGACY_SEARCH_IGNORED_PARAMS = {
@@ -551,6 +550,7 @@ class ImportOptions:
     skip_post_audit: bool = False
     manifest_path: Path | None = None
     backend_root: Path | None = None
+    source_mapping_path: Path | None = None
 
 
 @dataclass
@@ -603,11 +603,13 @@ class ImportContext:
         options: ImportOptions,
         backend_contract: BackendContract,
         publication_author_assignments: dict[int, int] | None = None,
+        source_mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
     ) -> None:
         self.legacy_conn = legacy_conn
         self.target_conn = target_conn
         self.options = options
         self.backend_contract = backend_contract
+        self.source_mapping = source_mapping
         self.publication_author_assignments = publication_author_assignments or {}
         self.phase_warnings: list[str] = []
 
@@ -698,7 +700,16 @@ def parse_date_weights(
     return 0, 0
 
 
-def legacy_image_path(iipimage: str | None, image: str | None = None) -> str:
+def legacy_image_path(
+    iipimage: str | None,
+    image: str | None = None,
+    *,
+    image_id: int | None = None,
+    mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
+) -> str:
+    override = mapping.item_image_path_overrides.get(image_id) if image_id is not None else None
+    if override is not None:
+        iipimage, image = override.iipimage, None
     for value in (iipimage, image):
         path = _normalised_legacy_image_path(value)
         if path:
@@ -923,8 +934,10 @@ def text_or_blank(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def repository_label(repository_id: int, name: Any, short_name: Any) -> str:
-    label = REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID.get(repository_id) or short_name or name
+def repository_label(
+    repository_id: int, name: Any, short_name: Any, *, mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> str:
+    label = mapping.repository_label_fallbacks.get(repository_id) or short_name or name
     return truncate(label, 30, default=f"repo-{repository_id}")
 
 
@@ -935,14 +948,19 @@ def repository_type(place: Any) -> str | None:
     return "library"
 
 
-def character_type(ontograph_type_name: Any, *, character_id: int | None = None) -> str:
+def character_type(
+    ontograph_type_name: Any,
+    *,
+    character_id: int | None = None,
+    mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
+) -> str:
     """Return the reviewed target Character.type value from legacy ontograph type."""
 
-    value = text_or_blank(ontograph_type_name).strip()
+    target = mapping.character_type(ontograph_type_name)
     context = f" for character id {character_id}" if character_id is not None else ""
-    if value not in REVIEWED_CHARACTER_TYPES:
+    if target is None:
         raise CharacterTypeError(f"Unsupported legacy ontograph type{context}: {ontograph_type_name!r}")
-    return value
+    return target
 
 
 def publication_link_rewrite_maps(
@@ -1672,8 +1690,17 @@ def phase_plan_counts(
     phase: str,
     *,
     unsupported_description_policy: str = DESCRIPTION_POLICY_FAIL,
+    mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
 ) -> dict[str, int]:
     planned = {table: int(scalar(legacy_conn, query)) for table, query in SOURCE_COUNT_SQL[phase].items()}
+    if phase == "manuscripts" and mapping.item_part_links.placeholder_id is not None:
+        needs_placeholder = scalar(
+            legacy_conn,
+            "SELECT EXISTS (SELECT 1 FROM digipal_image WHERE item_part_id IS NULL) OR EXISTS ("
+            "SELECT 1 FROM digipal_itempart p WHERE NOT EXISTS ("
+            "SELECT 1 FROM digipal_itempartitem i WHERE i.item_part_id = p.id))",
+        )
+        planned["manuscripts_historicalitem"] += int(bool(needs_placeholder))
     if phase == "manuscripts" and unsupported_description_policy == DESCRIPTION_POLICY_SKIP:
         planned["manuscripts_historicalitemdescription"] = supported_historical_description_count(legacy_conn)
     if phase == "manuscripts":
@@ -1967,7 +1994,34 @@ def origin_place_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
     return {"missing_place_count": count, "sample": rows, "merged_count": len(merged), "merged": merged}
 
 
-def character_type_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
+def item_part_link_profile(
+    legacy_conn: Connection[Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> dict[str, Any]:
+    part_ids = [int(row["id"]) for row in fetch_rows(legacy_conn, "SELECT id FROM digipal_itempart ORDER BY id")]
+    resolved = resolve_item_part_links(part_ids, fetch_rows(legacy_conn, ITEM_PART_LINKS_SQL), mapping.item_part_links)
+    placeholder_id = mapping.item_part_links.placeholder_id
+    if placeholder_id is not None and scalar(
+        legacy_conn, "SELECT count(*) FROM digipal_historicalitem WHERE id = %s", (placeholder_id,)
+    ):
+        resolved["errors"].append(
+            f"placeholder historical item id {placeholder_id} is already a legacy historical item"
+        )
+    return {
+        "policy": mapping.item_part_links.report(),
+        "item_part_count": len(part_ids),
+        "exact_duplicate_link_count": len(resolved["exact_duplicates"]),
+        "multiple_link_count": len(resolved["multiple"]),
+        "unlinked_count": len(resolved["unlinked"]),
+        "exact_duplicates": resolved["exact_duplicates"],
+        "multiple": resolved["multiple"],
+        "unlinked_sample": resolved["unlinked"][:20],
+        "errors": resolved["errors"],
+    }
+
+
+def character_type_profile(
+    legacy_conn: Connection[Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> dict[str, Any]:
     rows = fetch_rows(
         legacy_conn,
         """
@@ -1984,7 +2038,7 @@ def character_type_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
 
     for row in rows:
         try:
-            target_type = character_type(row["ontograph_type_name"], character_id=int(row["id"]))
+            target_type = character_type(row["ontograph_type_name"], character_id=int(row["id"]), mapping=mapping)
         except CharacterTypeError as exc:
             invalid.append(
                 {
@@ -2134,7 +2188,11 @@ def target_users_by_username(target_conn: Connection[Any], usernames: list[str])
     return {str(row["username"]): row for row in rows}
 
 
-def build_source_profile(legacy_conn: Connection[Any], backend_contract: BackendContract) -> dict[str, Any]:
+def build_source_profile(
+    legacy_conn: Connection[Any],
+    backend_contract: BackendContract,
+    mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
+) -> dict[str, Any]:
     return {
         "place_list": place_list_profile(legacy_conn),
         "description_relationships": description_relationship_profile(legacy_conn),
@@ -2142,7 +2200,8 @@ def build_source_profile(legacy_conn: Connection[Any], backend_contract: Backend
         "origin_place_integrity": origin_place_profile(legacy_conn),
         "historical_item_types": historical_item_type_profile(legacy_conn, backend_contract),
         "allograph_character_integrity": allograph_character_profile(legacy_conn),
-        "character_types": character_type_profile(legacy_conn),
+        "character_types": character_type_profile(legacy_conn, mapping),
+        "item_part_links": item_part_link_profile(legacy_conn, mapping),
         "legacy_publication_authors": legacy_publication_author_profile(legacy_conn),
         "carousel_image_paths": carousel_image_path_profile(legacy_conn),
         "carousel_titles": carousel_title_profile(legacy_conn),
@@ -2171,6 +2230,23 @@ def source_profile_warnings(profile: dict[str, Any]) -> list[str]:
         warnings.append(
             "Legacy digipal_description contains rows whose historical_item_id does not exist: "
             f"{description_counts['dangling_historical_item']}"
+        )
+
+    item_part_links = profile.get("item_part_links", {})
+    if item_part_links.get("exact_duplicate_link_count"):
+        warnings.append(
+            "Legacy digipal_itempartitem contains exact duplicate links, collapsed to one: "
+            f"{item_part_links['exact_duplicate_link_count']}"
+        )
+    if item_part_links.get("multiple_link_count"):
+        warnings.append(
+            "Legacy digipal_itempart rows linked to several historical items; one link is kept, the others are "
+            f"listed in source_profile.item_part_links.multiple: {item_part_links['multiple_link_count']}"
+        )
+    if item_part_links.get("unlinked_count"):
+        warnings.append(
+            "Legacy digipal_itempart rows without any historical item link: "
+            f"{item_part_links['unlinked_count']} (policy: {item_part_links['policy']['unlinked_policy']})"
         )
 
     catalogue_counts = profile.get("catalogue_number_relationships", {}).get(
@@ -2279,6 +2355,12 @@ def source_profile_blockers(
         blockers.append(
             "The manuscripts phase cannot import origins with neither a place nor an institution, because every "
             "current origin needs a place. Repair the source data or define an explicit policy."
+        )
+    if "manuscripts" in phases and profile.get("item_part_links", {}).get("errors"):
+        blockers.append(
+            "The manuscripts phase needs exactly one historical item per item part: "
+            + "; ".join(profile["item_part_links"]["errors"][:5])
+            + ". Set item_part_links policies in the source mapping file after review."
         )
     if "symbols" in phases and profile["allograph_character_integrity"]["missing_character_count"]:
         blockers.append(
@@ -2582,7 +2664,7 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
     )
     repositories = []
     for row in repository_rows:
-        label = repository_label(int(row["id"]), row["name"], row["short_name"])
+        label = repository_label(int(row["id"]), row["name"], row["short_name"], mapping=ctx.source_mapping)
         repositories.append(
             {
                 "id": row["id"],
@@ -2629,7 +2711,9 @@ def import_symbols(ctx: ImportContext) -> dict[str, int]:
             {
                 "id": row["id"],
                 "name": text_or_blank(row["name"]),
-                "type": character_type(row["ontograph_type_name"], character_id=int(row["id"])),
+                "type": character_type(
+                    row["ontograph_type_name"], character_id=int(row["id"]), mapping=ctx.source_mapping
+                ),
             }
             for row in character_rows
         ],
@@ -2929,39 +3013,58 @@ def import_manuscripts(ctx: ImportContext) -> dict[str, int]:
         merge_origin_rows(origin_rows),
     )
 
+    links_policy = ctx.source_mapping.item_part_links
+    placeholder_id = links_policy.placeholder_id
     item_part_rows = fetch_rows(
         legacy_conn,
         """
-        SELECT
-          ip.id,
-          ip.current_item_id,
-          ip.custom_label,
-          ip.locus AS item_part_locus,
-          ipi.historical_item_id,
-          ipi.locus AS item_link_locus
+        SELECT ip.id, ip.current_item_id, ip.custom_label, ip.locus AS item_part_locus
         FROM digipal_itempart ip
-        JOIN digipal_itempartitem ipi ON ipi.item_part_id = ip.id
         ORDER BY ip.id
         """,
     )
-    item_parts = [
-        {
-            "id": row["id"],
-            "current_item_id": row["current_item_id"],
-            "historical_item_id": row["historical_item_id"],
-            "current_item_locus": truncate(row["item_link_locus"] or row["item_part_locus"] or "", 30),
-            "custom_label": truncate(row["custom_label"] or "", 80),
-        }
-        for row in item_part_rows
-    ]
+    resolved = resolve_item_part_links(
+        [int(row["id"]) for row in item_part_rows], fetch_rows(legacy_conn, ITEM_PART_LINKS_SQL), links_policy
+    )
+    if resolved["errors"]:
+        raise LegacyMigrationImportError("; ".join(resolved["errors"]))
     null_image_count = int(scalar(legacy_conn, "SELECT count(*) FROM digipal_image WHERE item_part_id IS NULL"))
+    if placeholder_id is not None and (resolved["unlinked"] or null_image_count):
+        placeholder = links_policy.placeholder_historical_item
+        assert placeholder is not None
+        rows_imported["manuscripts_historicalitem"] += insert_rows(
+            target_conn,
+            "INSERT INTO manuscripts_historicalitem (id, type) VALUES (%(id)s, %(type)s)",
+            [
+                {
+                    "id": placeholder.id,
+                    "type": historical_item_type(
+                        placeholder.type,
+                        historical_item_id=placeholder.id,
+                        allowed_values=ctx.backend_contract.historical_item_type_values,
+                    ),
+                }
+            ],
+        )
+    item_parts = []
+    for row in item_part_rows:
+        link = resolved["chosen"][int(row["id"])]
+        item_parts.append(
+            {
+                "id": row["id"],
+                "current_item_id": row["current_item_id"],
+                "historical_item_id": link["historical_item_id"] if link else placeholder_id,
+                "current_item_locus": truncate((link or {}).get("locus") or row["item_part_locus"] or "", 30),
+                "custom_label": truncate(row["custom_label"] or "", 80),
+            }
+        )
     if null_image_count:
         item_parts.insert(
             0,
             {
                 "id": -1,
-                "current_item_id": 2,
-                "historical_item_id": 1,
+                "current_item_id": None if placeholder_id is not None else 2,
+                "historical_item_id": placeholder_id if placeholder_id is not None else 1,
                 "current_item_locus": "-public.manuscripts_itemimage",
                 "custom_label": "Created for all the nulls contained in public.digipal_image ",
             },
@@ -2995,7 +3098,12 @@ def import_manuscripts(ctx: ImportContext) -> dict[str, int]:
             {
                 "id": row["id"],
                 "item_part_id": row["item_part_id"] or -1,
-                "image": truncate(legacy_image_path(row["iipimage"], row["image"]), 200),
+                "image": truncate(
+                    legacy_image_path(
+                        row["iipimage"], row["image"], image_id=int(row["id"]), mapping=ctx.source_mapping
+                    ),
+                    200,
+                ),
                 "locus": truncate(row["locus"] or "", 72),
             }
             for row in image_rows
@@ -3685,7 +3793,11 @@ def run_import(options: ImportOptions) -> ImportReport:
             backend_contract = load_backend_contract(options.backend_root)
         except BackendContractError as exc:
             raise LegacyMigrationImportError(str(exc)) from exc
-        source_profile = build_source_profile(legacy_conn, backend_contract)
+        try:
+            source_mapping = load_source_mapping(options.source_mapping_path)
+        except SourceMappingError as exc:
+            raise LegacyMigrationImportError(str(exc)) from exc
+        source_profile = build_source_profile(legacy_conn, backend_contract, source_mapping)
         source_warnings = source_profile_warnings(source_profile)
         execute_blockers = source_profile_blockers(
             source_profile,
@@ -3756,6 +3868,7 @@ def run_import(options: ImportOptions) -> ImportReport:
             options,
             backend_contract,
             publication_author_assignments=publication_author_assignments,
+            source_mapping=source_mapping,
         )
         phase_results: list[PhaseResult] = []
 
@@ -3765,6 +3878,7 @@ def run_import(options: ImportOptions) -> ImportReport:
                 legacy_conn,
                 phase,
                 unsupported_description_policy=options.unsupported_description_policy,
+                mapping=source_mapping,
             )
             imported: dict[str, int] = {}
             skipped: dict[str, int] = {}
@@ -3875,6 +3989,7 @@ def run_import(options: ImportOptions) -> ImportReport:
                 target_url=target_url,
                 publication_author_policy=publication_author_policy,
                 backend_root=options.backend_root,
+                source_mapping=source_mapping,
             )
         except LegacyMigrationAuditError as exc:
             raise LegacyMigrationImportError(f"Post-import audit failed to run: {exc}") from exc
@@ -3892,6 +4007,7 @@ def run_import(options: ImportOptions) -> ImportReport:
             "unsupported_description_policy": options.unsupported_description_policy,
             "unsupported_catalogue_number_policy": CATALOGUE_NUMBER_POLICY_SKIP_UNSUPPORTED,
             "publication_author_policy": publication_author_policy_report,
+            "source_mapping": source_mapping.report(),
         },
         generated_artifacts=generated_artifacts,
         source_profile=source_profile,
