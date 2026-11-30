@@ -124,6 +124,16 @@ def build_parser() -> argparse.ArgumentParser:
             "skip_slug_prefixes). See mappings/pages-config.example.json."
         ),
     )
+    parser.add_argument(
+        "--source-mapping",
+        type=Path,
+        default=None,
+        help=(
+            "JSON file of reviewed per-source mapping decisions (character types, repository label "
+            "fallbacks, item image path overrides). Defaults to $SOURCE_MAPPING_PATH, else built-in defaults. "
+            "See migration_toolkit/source_mapping.py."
+        ),
+    )
     return parser
 
 
@@ -146,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path=options.manifest,
         backend_root=options.backend_root,
         pages_config_path=options.pages_config,
+        source_mapping_path=options.source_mapping,
     )
     try:
         report = run_import(import_options)

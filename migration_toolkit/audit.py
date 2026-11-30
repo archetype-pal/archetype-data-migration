@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -17,6 +17,16 @@ from migration_toolkit.backend_contract import (
     BackendContract,
     BackendContractError,
     load_backend_contract,
+)
+from migration_toolkit.source_mapping import (
+    BUILTIN_CHARACTER_TYPES,
+    BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID,
+    DEFAULT_SOURCE_MAPPING,
+    ITEM_PART_LINKS_SQL,
+    SourceMapping,
+    SourceMappingError,
+    load_source_mapping,
+    resolve_item_part_links,
 )
 
 DEFAULT_POSTGRES_HOST = "postgres"
@@ -48,15 +58,8 @@ _AUDIT_CURATED_CAROUSEL_TITLES: dict[int, tuple[str, str]] = {
         "About Models of Authority",
     ),
 }
-REVIEWED_CHARACTER_TYPES: frozenset[str] = frozenset(
-    {
-        "letter",
-        "abbreviation",
-        "character-sequence",
-        "punctuation",
-        "accent",
-    }
-)
+# Built-in defaults; a source mapping file (migration_toolkit.source_mapping) replaces them.
+REVIEWED_CHARACTER_TYPES: frozenset[str] = frozenset(BUILTIN_CHARACTER_TYPES)
 EXPECTED_SITE_LABEL_KEYS: frozenset[str] = frozenset(
     {
         "historicalItem",
@@ -81,6 +84,22 @@ EXPECTED_SITE_LABEL_KEYS: frozenset[str] = frozenset(
         "footerLine1",
         "footerLine2",
         "footerBottomLine",
+        # backend common 0017_sitelabel_home_page_copy
+        "homeAboutUrl",
+        "homeCardContextDesc",
+        "homeCardContextTitle",
+        "homeCardHandsDesc",
+        "homeCardHandsTitle",
+        "homeCardManuscriptsDesc",
+        "homeCardManuscriptsTitle",
+        "homeContextUrl",
+        "homeHeroEyebrow",
+        "homeHeroSubtitle",
+        "homeHeroTitle",
+        "homeHeroTitleEmphasis",
+        "homeQuote",
+        "homeQuoteLinkLabel",
+        "siteDescription",
     }
 )
 EXPECTED_PUBLIC_SITE_FEATURE_KEYS: frozenset[str] = frozenset(
@@ -94,6 +113,15 @@ EXPECTED_PUBLIC_SITE_FEATURE_KEYS: frozenset[str] = frozenset(
         "site_features.sections.events",
         "site_features.sections.about",
         "site_features.sectionOrder",
+        # backend common 0015_seed_theme_colors and 0016_seed_branding_and_header_colors
+        "site_features.branding.logoUrl",
+        "site_features.theme.accentColor",
+        "site_features.theme.navBarBackgroundColor",
+        "site_features.theme.navBarTextColor",
+        "site_features.theme.primaryColor",
+        "site_features.theme.primaryForegroundColor",
+        "site_features.theme.titleBarBackgroundColor",
+        "site_features.theme.titleBarTextColor",
         "site_features.features.manuscriptDescriptions",
         "site_features.searchCategories.manuscripts.enabled",
         "site_features.searchCategories.manuscripts.visibleColumns",
@@ -134,11 +162,7 @@ PUBLICATION_AUTHOR_POLICY_LEGACY_ID = "legacy-id"
 PUBLICATION_AUTHOR_POLICY_USERNAME = "username"
 PUBLICATION_AUTHOR_POLICY_USERNAME_FALLBACK = "username-fallback"
 PUBLICATION_AUTHOR_POLICY_FALLBACK = "fallback"
-REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID = {
-    3: "CAM",
-    8: "PMFED",
-    11: "LTNA",
-}
+REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID = dict(BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID)
 PUBLICATION_AUTHOR_POLICIES: tuple[str, ...] = (
     PUBLICATION_AUTHOR_POLICY_LEGACY_ID,
     PUBLICATION_AUTHOR_POLICY_USERNAME,
@@ -182,6 +206,86 @@ WHERE c.historical_item_id IS NOT NULL
     SELECT 1 FROM digipal_historicalitem h WHERE h.id = c.historical_item_id
   )
 ORDER BY c.id
+"""
+
+INSTITUTION_ONLY_PLACES_SQL = """
+SELECT
+  (SELECT coalesce(max(id), 0) FROM digipal_place) + row_number() OVER (ORDER BY min(institution.id)) AS id,
+  (array_agg(institution.name ORDER BY institution.id))[1] AS name,
+  lower(coalesce(institution.name, '')) AS name_key
+FROM digipal_institution institution
+WHERE institution.id IN (
+    SELECT scriptorium_id FROM digipal_scribe
+    UNION
+    SELECT institution_id FROM digipal_itemorigin WHERE place_id IS NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM digipal_place existing
+    WHERE lower(coalesce(existing.name, '')) = lower(coalesce(institution.name, ''))
+  )
+GROUP BY lower(coalesce(institution.name, ''))
+"""
+
+KEPT_PLACE_COUNT_SQL = f"""
+SELECT
+  (SELECT count(DISTINCT lower(coalesce(name, ''))) FROM digipal_place)
+  + (SELECT count(*) FROM ({INSTITUTION_ONLY_PLACES_SQL}) institution_places)
+"""
+
+KEPT_PLACE_IDS_SQL = f"""
+SELECT min(id)
+FROM digipal_place
+GROUP BY lower(coalesce(name, ''))
+UNION ALL
+SELECT id FROM ({INSTITUTION_ONLY_PLACES_SQL}) institution_places
+ORDER BY 1
+"""
+
+ORIGIN_PLACES_SQL = f"""
+SELECT
+  origin.id,
+  origin.historical_item_id,
+  origin.evidence,
+  origin.dubitable,
+  coalesce(
+    (
+      SELECT min(kept.id)
+      FROM digipal_place linked
+      JOIN digipal_place kept ON lower(coalesce(kept.name, '')) = lower(coalesce(linked.name, ''))
+      WHERE linked.id = origin.place_id
+    ),
+    (
+      SELECT min(existing.id)
+      FROM digipal_institution institution
+      JOIN digipal_place existing ON lower(coalesce(existing.name, '')) = lower(coalesce(institution.name, ''))
+      WHERE institution.id = origin.institution_id
+    ),
+    (
+      SELECT institution_places.id
+      FROM ({INSTITUTION_ONLY_PLACES_SQL}) institution_places
+      JOIN digipal_institution institution
+        ON lower(coalesce(institution.name, '')) = institution_places.name_key
+      WHERE institution.id = origin.institution_id
+    )
+  ) AS place_id
+FROM digipal_itemorigin origin
+"""
+
+KEPT_ORIGIN_COUNT_SQL = f"""
+SELECT count(*)
+FROM (
+  SELECT 1
+  FROM ({ORIGIN_PLACES_SQL}) origins
+  GROUP BY origins.historical_item_id, origins.place_id
+) kept_origins
+"""
+
+KEPT_ORIGIN_IDS_SQL = f"""
+SELECT min(origins.id)
+FROM ({ORIGIN_PLACES_SQL}) origins
+GROUP BY origins.historical_item_id, origins.place_id
+ORDER BY 1
 """
 
 
@@ -287,6 +391,22 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         strategy="id-preserved with target-only date seeds",
         notes="Legacy sortable dates map to common.Date. Target ids 1-16 are newer target-only date seeds.",
         allowed_extra_target_ids=frozenset(range(1, 17)),
+    ),
+    EntityMapping(
+        key="places",
+        title="Places",
+        legacy_table="digipal_place",
+        target_table="common_place",
+        category="common",
+        strategy="id-preserved names, duplicate names merged ignoring case",
+        notes=(
+            "Legacy place names map to the shared place list. A place with the same name as an earlier one, ignoring "
+            "case, is merged into it; place types, regions, counties and coordinates are not imported. An "
+            "institution used as a scriptorium, or by an origin without a place, that has no place of the same name "
+            "is added after the legacy place ids."
+        ),
+        legacy_count_sql=KEPT_PLACE_COUNT_SQL,
+        legacy_ids_sql=KEPT_PLACE_IDS_SQL,
     ),
     EntityMapping(
         key="edit_events",
@@ -403,6 +523,23 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         legacy_ids_sql=SUPPORTED_CATALOGUE_NUMBER_IDS_SQL,
     ),
     EntityMapping(
+        key="origins",
+        title="Manuscript origins",
+        legacy_table="digipal_itemorigin",
+        target_table="manuscripts_historicalitemorigin",
+        category="manuscripts",
+        strategy="id-preserved, place through the place merge or the institution's name, same item and place merged",
+        notes=(
+            "Each legacy origin keeps its evidence and dubitable flag. Its place is the legacy place, through the "
+            "merged place ids, or the place that has its institution's name. Origins of one historical item that "
+            "land on the same place are merged into the lowest id, which joins their distinct evidence and is "
+            "dubitable when any of them was. An origin with neither a place nor an institution blocks the import "
+            "before any write."
+        ),
+        legacy_count_sql=KEPT_ORIGIN_COUNT_SQL,
+        legacy_ids_sql=KEPT_ORIGIN_IDS_SQL,
+    ),
+    EntityMapping(
         key="item_parts",
         title="Item parts",
         legacy_table="digipal_itempart",
@@ -485,7 +622,10 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         target_table="scribes_hand",
         category="scribes",
         strategy="id-preserved transformed fields",
-        notes="Legacy labels/display notes collapse into target name/place/description fields.",
+        notes=(
+            "Legacy labels collapse into the target name; display notes, internal notes and comments become one "
+            "hand description; the assigned place becomes the hand's place."
+        ),
     ),
     EntityMapping(
         key="hand_images",
@@ -758,7 +898,7 @@ VALUE_AUDIT_COVERAGE: tuple[ValueAuditCoverage, ...] = (
         audited_fields=("name", "label", "place", "url", "type"),
         check_keys=("repository_fields",),
         coverage_type="row-value",
-        notes="Compares denormalised repository labels, places, URLs, and derived type values by preserved id.",
+        notes="Compares repository labels, linked place names, URLs, and derived type values by preserved id.",
     ),
     ValueAuditCoverage(
         entity_key="current_items",
@@ -1563,19 +1703,19 @@ def _audit_truncate(value: Any, max_length: int, default: str = "") -> str:
     return text[:max_length]
 
 
-def _audited_repository_row(legacy_row: dict[str, Any]) -> dict[str, Any]:
+def _audited_repository_row(
+    legacy_row: dict[str, Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> dict[str, Any]:
     repository_id = int(legacy_row["id"])
     label_source = (
-        REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID.get(repository_id)
-        or legacy_row.get("short_name")
-        or legacy_row.get("name")
+        mapping.repository_label_fallbacks.get(repository_id) or legacy_row.get("short_name") or legacy_row.get("name")
     )
     label = _audit_truncate(
         label_source,
         30,
         default=f"repo-{repository_id}",
     )
-    place = _audit_truncate(legacy_row.get("place") or "", 50)
+    place = _audit_truncate(legacy_row.get("place") or "", 150)
     return {
         "name": _audit_truncate(legacy_row.get("name") or label, 100),
         "label": label,
@@ -1585,22 +1725,30 @@ def _audited_repository_row(legacy_row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def check_repository_fields(legacy_conn: Connection[Any], target_conn: Connection[Any]) -> CheckResult:
+def check_repository_fields(
+    legacy_conn: Connection[Any], target_conn: Connection[Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> CheckResult:
     legacy_rows = _dict_rows(
         legacy_conn,
         """
-        SELECT r.id, r.name, r.short_name, r.url, p.name AS place
+        SELECT r.id, r.name, r.short_name, r.url, kept.name AS place
         FROM digipal_repository r
-        LEFT JOIN digipal_place p ON p.id = r.place_id
+        LEFT JOIN digipal_place kept ON kept.id = (
+          SELECT min(candidate.id)
+          FROM digipal_place linked
+          JOIN digipal_place candidate ON lower(coalesce(candidate.name, '')) = lower(coalesce(linked.name, ''))
+          WHERE linked.id = r.place_id
+        )
         ORDER BY r.id
         """,
     )
     target_rows = _dict_rows(
         target_conn,
         """
-        SELECT id, name, label, place, url, type
-        FROM manuscripts_repository
-        ORDER BY id
+        SELECT r.id, r.name, r.label, coalesce(p.name, '') AS place, r.url, r.type
+        FROM manuscripts_repository r
+        LEFT JOIN common_place p ON p.id = r.place_id
+        ORDER BY r.id
         """,
     )
     target_by_id = {int(row["id"]): row for row in target_rows}
@@ -1610,7 +1758,7 @@ def check_repository_fields(legacy_conn: Connection[Any], target_conn: Connectio
     for legacy_row in legacy_rows:
         row_id = int(legacy_row["id"])
         legacy_ids.add(row_id)
-        expected = _audited_repository_row(legacy_row)
+        expected = _audited_repository_row(legacy_row, mapping)
         target_row = target_by_id.get(row_id)
         if target_row is None:
             problems.append({"id": row_id, "reason": "missing_target_row", "expected": expected, "actual": None})
@@ -1810,15 +1958,23 @@ def check_current_item_fields(legacy_conn: Connection[Any], target_conn: Connect
     )
 
 
-def _audited_item_image_row(legacy_row: dict[str, Any]) -> dict[str, Any]:
+def _audited_item_image_row(
+    legacy_row: dict[str, Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> dict[str, Any]:
+    iipimage, image = legacy_row.get("iipimage"), legacy_row.get("image")
+    override = mapping.item_image_path_overrides.get(int(legacy_row["id"])) if "id" in legacy_row else None
+    if override is not None:
+        iipimage, image = override.iipimage, None
     return {
         "item_part_id": int(legacy_row["item_part_id"]) if legacy_row["item_part_id"] is not None else -1,
-        "image": _audited_item_image_path(legacy_row.get("iipimage"), legacy_row.get("image")),
+        "image": _audited_item_image_path(iipimage, image),
         "locus": _audit_truncate(legacy_row.get("locus") or "", 72),
     }
 
 
-def check_item_image_fields(legacy_conn: Connection[Any], target_conn: Connection[Any]) -> CheckResult:
+def check_item_image_fields(
+    legacy_conn: Connection[Any], target_conn: Connection[Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> CheckResult:
     legacy_rows = _dict_rows(
         legacy_conn,
         """
@@ -1842,7 +1998,7 @@ def check_item_image_fields(legacy_conn: Connection[Any], target_conn: Connectio
     for legacy_row in legacy_rows:
         row_id = int(legacy_row["id"])
         legacy_ids.add(row_id)
-        expected = _audited_item_image_row(legacy_row)
+        expected = _audited_item_image_row(legacy_row, mapping)
         target_row = target_by_id.get(row_id)
         if target_row is None:
             problems.append({"id": row_id, "reason": "missing_target_row", "expected": expected, "actual": None})
@@ -1903,6 +2059,38 @@ def check_item_image_fields(legacy_conn: Connection[Any], target_conn: Connectio
         title="Item image fields",
         status="ok",
         summary=f"All {len(legacy_rows)} item image row(s) match the reviewed source projection.",
+    )
+
+
+def check_item_part_historical_items(
+    legacy_conn: Connection[Any], target_conn: Connection[Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> CheckResult:
+    part_ids = [int(row["id"]) for row in _dict_rows(legacy_conn, "SELECT id FROM digipal_itempart ORDER BY id")]
+    resolved = resolve_item_part_links(part_ids, _dict_rows(legacy_conn, ITEM_PART_LINKS_SQL), mapping.item_part_links)
+    target = {
+        int(row["id"]): row["historical_item_id"]
+        for row in _dict_rows(target_conn, "SELECT id, historical_item_id FROM manuscripts_itempart")
+    }
+    placeholder_id = mapping.item_part_links.placeholder_id
+    problems = []
+    for part_id in part_ids:
+        link = resolved["chosen"][part_id]
+        expected = link["historical_item_id"] if link else placeholder_id
+        if part_id in target and target[part_id] != expected:
+            problems.append({"id": part_id, "expected": expected, "actual": target[part_id]})
+    if problems:
+        return CheckResult(
+            key="item_part_historical_items",
+            title="Item part historical items",
+            status="fail",
+            summary=(f"{len(problems)} item part(s) link a different historical item than the source mapping chooses."),
+            details=problems[:20],
+        )
+    return CheckResult(
+        key="item_part_historical_items",
+        title="Item part historical items",
+        status="ok",
+        summary=f"All {len(part_ids)} item part(s) link the historical item the source mapping chooses.",
     )
 
 
@@ -2031,14 +2219,18 @@ def check_historical_item_types(
     )
 
 
-def _audited_character_type(ontograph_type_name: str | None, *, character_id: int) -> str:
-    value = "" if ontograph_type_name is None else str(ontograph_type_name).strip()
-    if value not in REVIEWED_CHARACTER_TYPES:
+def _audited_character_type(
+    ontograph_type_name: str | None, *, character_id: int, mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> str:
+    value = mapping.character_type(ontograph_type_name)
+    if value is None:
         raise ValueError(f"Unsupported legacy ontograph type for character id {character_id}: {ontograph_type_name!r}")
     return value
 
 
-def check_character_types(legacy_conn: Connection[Any], target_conn: Connection[Any]) -> CheckResult:
+def check_character_types(
+    legacy_conn: Connection[Any], target_conn: Connection[Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> CheckResult:
     legacy_rows = _dict_rows(
         legacy_conn,
         """
@@ -2065,7 +2257,9 @@ def check_character_types(legacy_conn: Connection[Any], target_conn: Connection[
         row_id = int(legacy_row["id"])
         legacy_ids.add(row_id)
         try:
-            expected = _audited_character_type(legacy_row.get("ontograph_type_name"), character_id=row_id)
+            expected = _audited_character_type(
+                legacy_row.get("ontograph_type_name"), character_id=row_id, mapping=mapping
+            )
         except ValueError as exc:
             problems.append(
                 {
@@ -2620,11 +2814,28 @@ def check_operator_helper_tables_absent(target_conn: Connection[Any]) -> CheckRe
     )
 
 
+def entity_mappings_for_source(
+    mappings: tuple[EntityMapping, ...] | list[EntityMapping], source_mapping: SourceMapping
+) -> list[EntityMapping]:
+    """Allow the reviewed synthetic rows a source mapping adds (e.g. the placeholder historical item)."""
+
+    placeholder_id = source_mapping.item_part_links.placeholder_id
+    if placeholder_id is None:
+        return list(mappings)
+    return [
+        replace(mapping, allowed_extra_target_ids=mapping.allowed_extra_target_ids | {placeholder_id})
+        if mapping.key == "historical_items"
+        else mapping
+        for mapping in mappings
+    ]
+
+
 def run_audit(
     legacy_url: str | None = None,
     target_url: str | None = None,
     publication_author_policy: PublicationAuthorPolicy | None = None,
     backend_root: Path | str | None = None,
+    source_mapping: SourceMapping | None = None,
 ) -> AuditReport:
     legacy_url = legacy_url or legacy_url_from_env()
     target_url = target_url or target_url_from_env()
@@ -2632,6 +2843,11 @@ def run_audit(
         backend_contract = load_backend_contract(backend_root)
     except BackendContractError as exc:
         raise LegacyMigrationAuditError(str(exc)) from exc
+    if source_mapping is None:
+        try:
+            source_mapping = load_source_mapping()
+        except SourceMappingError as exc:
+            raise LegacyMigrationAuditError(str(exc)) from exc
 
     try:
         legacy_conn = psycopg.connect(legacy_url)
@@ -2686,18 +2902,22 @@ def run_audit(
             database_label=f"target database {target_db}",
         )
 
-        mappings = [audit_mapping(legacy_conn, target_conn, mapping) for mapping in ENTITY_MAPPINGS]
+        mappings = [
+            audit_mapping(legacy_conn, target_conn, mapping)
+            for mapping in entity_mappings_for_source(ENTITY_MAPPINGS, source_mapping)
+        ]
         checks = [
             check_legacy_description_relationships(legacy_conn),
             check_legacy_catalogue_number_relationships(legacy_conn),
             check_publication_author_mapping(legacy_conn, target_conn, publication_author_policy),
             check_annotation_shape(legacy_conn, target_conn),
             check_legacy_text_exclusions(legacy_conn, target_conn),
-            check_repository_fields(legacy_conn, target_conn),
+            check_repository_fields(legacy_conn, target_conn, source_mapping),
             check_current_item_fields(legacy_conn, target_conn),
-            check_item_image_fields(legacy_conn, target_conn),
+            check_item_image_fields(legacy_conn, target_conn, source_mapping),
+            check_item_part_historical_items(legacy_conn, target_conn, source_mapping),
             check_historical_item_types(legacy_conn, target_conn, backend_contract),
-            check_character_types(legacy_conn, target_conn),
+            check_character_types(legacy_conn, target_conn, source_mapping),
             check_site_label_keys(target_conn),
             check_public_site_feature_settings(target_conn),
             check_carousel_image_paths(legacy_conn, target_conn),

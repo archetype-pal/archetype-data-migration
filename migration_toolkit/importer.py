@@ -16,6 +16,10 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from migration_toolkit.audit import (
+    INSTITUTION_ONLY_PLACES_SQL,
+    KEPT_ORIGIN_COUNT_SQL,
+    KEPT_PLACE_COUNT_SQL,
+    ORIGIN_PLACES_SQL,
     PUBLICATION_AUTHOR_POLICIES,
     PUBLICATION_AUTHOR_POLICY_FALLBACK,
     PUBLICATION_AUTHOR_POLICY_LEGACY_ID,
@@ -46,6 +50,16 @@ from migration_toolkit.pages import (
     load_pages_config,
     merge_nav_order,
     plan_pages,
+)
+from migration_toolkit.source_mapping import (
+    BUILTIN_CHARACTER_TYPES,
+    BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID,
+    DEFAULT_SOURCE_MAPPING,
+    ITEM_PART_LINKS_SQL,
+    SourceMapping,
+    SourceMappingError,
+    load_source_mapping,
+    resolve_item_part_links,
 )
 
 
@@ -103,20 +117,9 @@ CAROUSEL_LEGACY_MANUSCRIPT_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 CAROUSEL_LEGACY_SEARCH_PATH = "/digipal/search/facets"
-REVIEWED_CHARACTER_TYPES = frozenset(
-    {
-        "letter",
-        "abbreviation",
-        "character-sequence",
-        "punctuation",
-        "accent",
-    }
-)
-REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID = {
-    3: "CAM",
-    8: "PMFED",
-    11: "LTNA",
-}
+# Built-in defaults; a source mapping file (migration_toolkit.source_mapping) replaces them.
+REVIEWED_CHARACTER_TYPES = frozenset(BUILTIN_CHARACTER_TYPES)
+REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID = dict(BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID)
 DEFAULT_HISTORICAL_ITEM_TYPE_VALUES = backend_choice_values(DEFAULT_HISTORICAL_ITEM_TYPE_LABELS)
 CAROUSEL_CURRENT_ABOUT_PATH = "/about/about-models-of-authority"
 CAROUSEL_LEGACY_SEARCH_IGNORED_PARAMS = {
@@ -276,6 +279,8 @@ REQUIRED_LEGACY_TABLES: set[str] = {
     "digipal_historicalitemtype",
     "digipal_idiograph",
     "digipal_image",
+    "digipal_institution",
+    "digipal_itemorigin",
     "digipal_itempart",
     "digipal_itempartitem",
     "digipal_language",
@@ -301,12 +306,14 @@ REQUIRED_TARGET_TABLES: set[str] = {
     "auth_user",
     "common_appsettings",
     "common_date",
+    "common_place",
     "common_sitelabel",
     "manuscripts_bibliographicsource",
     "manuscripts_cataloguenumber",
     "manuscripts_currentitem",
     "manuscripts_historicalitem",
     "manuscripts_historicalitemdescription",
+    "manuscripts_historicalitemorigin",
     "manuscripts_imagetext",
     "manuscripts_itemformat",
     "manuscripts_itemimage",
@@ -322,6 +329,7 @@ REQUIRED_TARGET_TABLES: set[str] = {
     "publications_tagulous_publication_keywords",
     "scribes_hand",
     "scribes_hand_item_part_images",
+    "scribes_handdescription",
     "scribes_scribe",
     "scribes_script",
     "symbols_structure_allograph",
@@ -337,6 +345,7 @@ REQUIRED_TARGET_TABLES: set[str] = {
 
 TARGET_DOMAIN_TABLES: tuple[str, ...] = (
     "common_date",
+    "common_place",
     "manuscripts_itemformat",
     "manuscripts_bibliographicsource",
     "manuscripts_repository",
@@ -344,6 +353,7 @@ TARGET_DOMAIN_TABLES: tuple[str, ...] = (
     "manuscripts_historicalitem",
     "manuscripts_historicalitemdescription",
     "manuscripts_cataloguenumber",
+    "manuscripts_historicalitemorigin",
     "manuscripts_itempart",
     "manuscripts_msdescarea",
     "manuscripts_itemimage",
@@ -351,6 +361,7 @@ TARGET_DOMAIN_TABLES: tuple[str, ...] = (
     "scribes_scribe",
     "scribes_script",
     "scribes_hand",
+    "scribes_handdescription",
     "scribes_hand_item_part_images",
     "symbols_structure_character",
     "symbols_structure_allograph",
@@ -382,6 +393,7 @@ SEQUENCE_TABLES: tuple[str, ...] = TARGET_DOMAIN_TABLES + (
 PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
     "core_vocabularies": (
         "common_date",
+        "common_place",
         "manuscripts_itemformat",
         "manuscripts_bibliographicsource",
         "manuscripts_repository",
@@ -402,6 +414,7 @@ PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
         "manuscripts_historicalitem",
         "manuscripts_historicalitemdescription",
         "manuscripts_cataloguenumber",
+        "manuscripts_historicalitemorigin",
         "manuscripts_itempart",
         "manuscripts_msdescarea",
         "manuscripts_itemimage",
@@ -410,6 +423,7 @@ PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
         "scribes_scribe",
         "scribes_script",
         "scribes_hand",
+        "scribes_handdescription",
         "scribes_hand_item_part_images",
     ),
     "image_text": ("manuscripts_imagetext",),
@@ -434,6 +448,7 @@ PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
 SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
     "core_vocabularies": {
         "common_date": "SELECT count(*) FROM digipal_date",
+        "common_place": KEPT_PLACE_COUNT_SQL,
         "manuscripts_itemformat": "SELECT count(*) FROM digipal_format",
         "manuscripts_bibliographicsource": "SELECT count(*) FROM digipal_source",
         "manuscripts_repository": "SELECT count(*) FROM digipal_repository",
@@ -460,6 +475,7 @@ SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
             "WHERE c.historical_item_id IS NOT NULL "
             "AND EXISTS (SELECT 1 FROM digipal_historicalitem h WHERE h.id = c.historical_item_id)"
         ),
+        "manuscripts_historicalitemorigin": KEPT_ORIGIN_COUNT_SQL,
         "manuscripts_itempart": (
             "SELECT count(*) + CASE WHEN EXISTS (SELECT 1 FROM digipal_image WHERE item_part_id IS NULL) "
             "THEN 1 ELSE 0 END FROM digipal_itempart"
@@ -470,6 +486,9 @@ SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
         "scribes_scribe": "SELECT count(*) + 1 FROM digipal_scribe",
         "scribes_script": "SELECT count(*) FROM digipal_script",
         "scribes_hand": "SELECT count(*) FROM digipal_hand",
+        "scribes_handdescription": (
+            "SELECT count(*) FROM digipal_hand WHERE concat_ws('', display_note, internal_note, comments) ~ '\\S'"
+        ),
         "scribes_hand_item_part_images": "SELECT count(*) FROM digipal_hand_images",
     },
     "image_text": {
@@ -575,6 +594,7 @@ class ImportOptions:
     manifest_path: Path | None = None
     backend_root: Path | None = None
     pages_config_path: Path | None = None
+    source_mapping_path: Path | None = None
 
 
 @dataclass
@@ -628,11 +648,13 @@ class ImportContext:
         backend_contract: BackendContract,
         publication_author_assignments: dict[int, int] | None = None,
         pages_config: PagesConfig | None = None,
+        source_mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
     ) -> None:
         self.legacy_conn = legacy_conn
         self.target_conn = target_conn
         self.options = options
         self.backend_contract = backend_contract
+        self.source_mapping = source_mapping
         self.publication_author_assignments = publication_author_assignments or {}
         self.pages_config = pages_config or PagesConfig()
         self.phase_warnings: list[str] = []
@@ -724,7 +746,16 @@ def parse_date_weights(
     return 0, 0
 
 
-def legacy_image_path(iipimage: str | None, image: str | None = None) -> str:
+def legacy_image_path(
+    iipimage: str | None,
+    image: str | None = None,
+    *,
+    image_id: int | None = None,
+    mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
+) -> str:
+    override = mapping.item_image_path_overrides.get(image_id) if image_id is not None else None
+    if override is not None:
+        iipimage, image = override.iipimage, None
     for value in (iipimage, image):
         path = _normalised_legacy_image_path(value)
         if path:
@@ -949,8 +980,10 @@ def text_or_blank(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def repository_label(repository_id: int, name: Any, short_name: Any) -> str:
-    label = REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID.get(repository_id) or short_name or name
+def repository_label(
+    repository_id: int, name: Any, short_name: Any, *, mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> str:
+    label = mapping.repository_label_fallbacks.get(repository_id) or short_name or name
     return truncate(label, 30, default=f"repo-{repository_id}")
 
 
@@ -961,14 +994,19 @@ def repository_type(place: Any) -> str | None:
     return "library"
 
 
-def character_type(ontograph_type_name: Any, *, character_id: int | None = None) -> str:
+def character_type(
+    ontograph_type_name: Any,
+    *,
+    character_id: int | None = None,
+    mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
+) -> str:
     """Return the reviewed target Character.type value from legacy ontograph type."""
 
-    value = text_or_blank(ontograph_type_name).strip()
+    target = mapping.character_type(ontograph_type_name)
     context = f" for character id {character_id}" if character_id is not None else ""
-    if value not in REVIEWED_CHARACTER_TYPES:
+    if target is None:
         raise CharacterTypeError(f"Unsupported legacy ontograph type{context}: {ontograph_type_name!r}")
-    return value
+    return target
 
 
 def publication_link_rewrite_maps(
@@ -1698,8 +1736,17 @@ def phase_plan_counts(
     phase: str,
     *,
     unsupported_description_policy: str = DESCRIPTION_POLICY_FAIL,
+    mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
 ) -> dict[str, int]:
     planned = {table: int(scalar(legacy_conn, query)) for table, query in SOURCE_COUNT_SQL[phase].items()}
+    if phase == "manuscripts" and mapping.item_part_links.placeholder_id is not None:
+        needs_placeholder = scalar(
+            legacy_conn,
+            "SELECT EXISTS (SELECT 1 FROM digipal_image WHERE item_part_id IS NULL) OR EXISTS ("
+            "SELECT 1 FROM digipal_itempart p WHERE NOT EXISTS ("
+            "SELECT 1 FROM digipal_itempartitem i WHERE i.item_part_id = p.id))",
+        )
+        planned["manuscripts_historicalitem"] += int(bool(needs_placeholder))
     if phase == "manuscripts" and unsupported_description_policy == DESCRIPTION_POLICY_SKIP:
         planned["manuscripts_historicalitemdescription"] = supported_historical_description_count(legacy_conn)
     if phase == "manuscripts":
@@ -1909,7 +1956,118 @@ def allograph_character_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
     return {"missing_character_count": count, "sample": rows}
 
 
-def character_type_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
+def place_list_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
+    merged = fetch_rows(
+        legacy_conn,
+        """
+        SELECT p.id, p.name, min(kept.id) AS kept_id
+        FROM digipal_place p
+        JOIN digipal_place kept ON lower(coalesce(kept.name, '')) = lower(coalesce(p.name, ''))
+        GROUP BY p.id, p.name
+        HAVING p.id <> min(kept.id)
+        ORDER BY p.id
+        """,
+    )
+    added_institutions = fetch_rows(
+        legacy_conn, f"SELECT id, name FROM ({INSTITUTION_ONLY_PLACES_SQL}) institution_places ORDER BY id"
+    )
+    name_clashes = fetch_rows(
+        legacy_conn,
+        f"""
+        WITH kept_places AS (
+          SELECT DISTINCT ON (lower(coalesce(name, ''))) id, name
+          FROM digipal_place
+          ORDER BY lower(coalesce(name, '')), id
+        ),
+        imported_places AS (
+          SELECT id, name FROM kept_places
+          UNION ALL
+          SELECT id, name FROM ({INSTITUTION_ONLY_PLACES_SQL}) institution_places
+        ),
+        cut_places AS (
+          SELECT id, name, lower(left(coalesce(name, ''), 150)) AS cut_name FROM imported_places
+        )
+        SELECT id, name
+        FROM cut_places
+        WHERE cut_name IN (SELECT cut_name FROM cut_places GROUP BY cut_name HAVING count(*) > 1)
+        ORDER BY id
+        """,
+    )
+    return {
+        "merged_count": len(merged),
+        "merged": merged,
+        "added_institution_count": len(added_institutions),
+        "added_institutions": added_institutions,
+        "name_clash_count": len(name_clashes),
+        "name_clashes": name_clashes,
+    }
+
+
+def origin_place_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
+    rows = fetch_rows(
+        legacy_conn,
+        """
+        SELECT id, historical_item_id
+        FROM digipal_itemorigin
+        WHERE place_id IS NULL AND institution_id IS NULL
+        ORDER BY id
+        LIMIT 10
+        """,
+    )
+    count = int(
+        scalar(
+            legacy_conn,
+            "SELECT count(*) FROM digipal_itemorigin WHERE place_id IS NULL AND institution_id IS NULL",
+        )
+    )
+    merged = fetch_rows(
+        legacy_conn,
+        f"""
+        SELECT id, historical_item_id, place_id, kept_id
+        FROM (
+          SELECT
+            origins.id,
+            origins.historical_item_id,
+            origins.place_id,
+            min(origins.id) OVER (PARTITION BY origins.historical_item_id, origins.place_id) AS kept_id
+          FROM ({ORIGIN_PLACES_SQL}) origins
+          WHERE origins.place_id IS NOT NULL
+        ) resolved
+        WHERE id <> kept_id
+        ORDER BY id
+        """,
+    )
+    return {"missing_place_count": count, "sample": rows, "merged_count": len(merged), "merged": merged}
+
+
+def item_part_link_profile(
+    legacy_conn: Connection[Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> dict[str, Any]:
+    part_ids = [int(row["id"]) for row in fetch_rows(legacy_conn, "SELECT id FROM digipal_itempart ORDER BY id")]
+    resolved = resolve_item_part_links(part_ids, fetch_rows(legacy_conn, ITEM_PART_LINKS_SQL), mapping.item_part_links)
+    placeholder_id = mapping.item_part_links.placeholder_id
+    if placeholder_id is not None and scalar(
+        legacy_conn, "SELECT count(*) FROM digipal_historicalitem WHERE id = %s", (placeholder_id,)
+    ):
+        resolved["errors"].append(
+            f"placeholder historical item id {placeholder_id} is already a legacy historical item"
+        )
+    return {
+        "policy": mapping.item_part_links.report(),
+        "item_part_count": len(part_ids),
+        "exact_duplicate_link_count": len(resolved["exact_duplicates"]),
+        "multiple_link_count": len(resolved["multiple"]),
+        "unlinked_count": len(resolved["unlinked"]),
+        "exact_duplicates": resolved["exact_duplicates"],
+        "multiple": resolved["multiple"],
+        "unlinked_sample": resolved["unlinked"][:20],
+        "errors": resolved["errors"],
+    }
+
+
+def character_type_profile(
+    legacy_conn: Connection[Any], mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
+) -> dict[str, Any]:
     rows = fetch_rows(
         legacy_conn,
         """
@@ -1926,7 +2084,7 @@ def character_type_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
 
     for row in rows:
         try:
-            target_type = character_type(row["ontograph_type_name"], character_id=int(row["id"]))
+            target_type = character_type(row["ontograph_type_name"], character_id=int(row["id"]), mapping=mapping)
         except CharacterTypeError as exc:
             invalid.append(
                 {
@@ -2076,13 +2234,20 @@ def target_users_by_username(target_conn: Connection[Any], usernames: list[str])
     return {str(row["username"]): row for row in rows}
 
 
-def build_source_profile(legacy_conn: Connection[Any], backend_contract: BackendContract) -> dict[str, Any]:
+def build_source_profile(
+    legacy_conn: Connection[Any],
+    backend_contract: BackendContract,
+    mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
+) -> dict[str, Any]:
     return {
+        "place_list": place_list_profile(legacy_conn),
         "description_relationships": description_relationship_profile(legacy_conn),
         "catalogue_number_relationships": catalogue_number_relationship_profile(legacy_conn),
+        "origin_place_integrity": origin_place_profile(legacy_conn),
         "historical_item_types": historical_item_type_profile(legacy_conn, backend_contract),
         "allograph_character_integrity": allograph_character_profile(legacy_conn),
-        "character_types": character_type_profile(legacy_conn),
+        "character_types": character_type_profile(legacy_conn, mapping),
+        "item_part_links": item_part_link_profile(legacy_conn, mapping),
         "legacy_publication_authors": legacy_publication_author_profile(legacy_conn),
         "carousel_image_paths": carousel_image_path_profile(legacy_conn),
         "carousel_titles": carousel_title_profile(legacy_conn),
@@ -2113,6 +2278,23 @@ def source_profile_warnings(profile: dict[str, Any]) -> list[str]:
             f"{description_counts['dangling_historical_item']}"
         )
 
+    item_part_links = profile.get("item_part_links", {})
+    if item_part_links.get("exact_duplicate_link_count"):
+        warnings.append(
+            "Legacy digipal_itempartitem contains exact duplicate links, collapsed to one: "
+            f"{item_part_links['exact_duplicate_link_count']}"
+        )
+    if item_part_links.get("multiple_link_count"):
+        warnings.append(
+            "Legacy digipal_itempart rows linked to several historical items; one link is kept, the others are "
+            f"listed in source_profile.item_part_links.multiple: {item_part_links['multiple_link_count']}"
+        )
+    if item_part_links.get("unlinked_count"):
+        warnings.append(
+            "Legacy digipal_itempart rows without any historical item link: "
+            f"{item_part_links['unlinked_count']} (policy: {item_part_links['policy']['unlinked_policy']})"
+        )
+
     catalogue_counts = profile.get("catalogue_number_relationships", {}).get(
         "counts",
         {"missing_historical_item": 0, "dangling_historical_item": 0},
@@ -2126,6 +2308,34 @@ def source_profile_warnings(profile: dict[str, Any]) -> list[str]:
         warnings.append(
             "Legacy digipal_cataloguenumber contains rows whose historical_item_id does not exist: "
             f"{catalogue_counts['dangling_historical_item']}"
+        )
+
+    place_list = profile.get("place_list", {})
+    if int(place_list.get("merged_count", 0)):
+        warnings.append(
+            "Legacy digipal_place contains rows that share a name, ignoring case, with an earlier row and are "
+            f"merged into it: {place_list['merged_count']}"
+        )
+    if int(place_list.get("added_institution_count", 0)):
+        warnings.append(
+            "Legacy digipal_institution contains rows used as a scriptorium or by an origin without a place, with no "
+            f"place of the same name, which are added to the place list: {place_list['added_institution_count']}"
+        )
+    if int(place_list.get("name_clash_count", 0)):
+        warnings.append(
+            "Legacy digipal_place or digipal_institution contains place names that are the same, ignoring case, in "
+            f"their first 150 characters but differ after them: {place_list['name_clash_count']}"
+        )
+    missing_origin_places = int(profile.get("origin_place_integrity", {}).get("missing_place_count", 0))
+    if missing_origin_places:
+        warnings.append(
+            f"Legacy digipal_itemorigin contains rows with neither a place nor an institution: {missing_origin_places}"
+        )
+    merged_origins = int(profile.get("origin_place_integrity", {}).get("merged_count", 0))
+    if merged_origins:
+        warnings.append(
+            "Legacy digipal_itemorigin contains rows that share a historical item and a place with an earlier row "
+            f"and are merged into it: {merged_origins}"
         )
 
     invalid_historical_item_types = int(profile.get("historical_item_types", {}).get("invalid_count", 0))
@@ -2165,6 +2375,12 @@ def source_profile_blockers(
     unsupported_description_policy: str = DESCRIPTION_POLICY_FAIL,
 ) -> list[str]:
     blockers: list[str] = []
+    if "core_vocabularies" in phases and int(profile.get("place_list", {}).get("name_clash_count", 0)):
+        blockers.append(
+            "The core_vocabularies phase cannot import place names that are the same, ignoring case, in their first "
+            "150 characters, because names are cut to 150 characters and must stay unique ignoring case. Review "
+            "source_profile.place_list.name_clashes and repair the source data."
+        )
     if "manuscripts" in phases:
         unsupported_descriptions = unsupported_description_count(profile)
         if unsupported_descriptions and unsupported_description_policy == DESCRIPTION_POLICY_FAIL:
@@ -2180,6 +2396,17 @@ def source_profile_blockers(
             "The manuscripts phase contains historical item type values outside current HistoricalItem.type "
             "choices. Review source_profile.historical_item_types.invalid and define an explicit mapping or "
             "source correction."
+        )
+    if "manuscripts" in phases and int(profile.get("origin_place_integrity", {}).get("missing_place_count", 0)):
+        blockers.append(
+            "The manuscripts phase cannot import origins with neither a place nor an institution, because every "
+            "current origin needs a place. Repair the source data or define an explicit policy."
+        )
+    if "manuscripts" in phases and profile.get("item_part_links", {}).get("errors"):
+        blockers.append(
+            "The manuscripts phase needs exactly one historical item per item part: "
+            + "; ".join(profile["item_part_links"]["errors"][:5])
+            + ". Set item_part_links policies in the source mapping file after review."
         )
     if "symbols" in phases and profile["allograph_character_integrity"]["missing_character_count"]:
         blockers.append(
@@ -2412,6 +2639,31 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
         date_values,
     )
 
+    place_rows = fetch_rows(
+        legacy_conn,
+        """
+        SELECT p.id, p.name, min(kept.id) AS kept_id
+        FROM digipal_place p
+        JOIN digipal_place kept ON lower(coalesce(kept.name, '')) = lower(coalesce(p.name, ''))
+        GROUP BY p.id, p.name
+        ORDER BY p.id
+        """,
+    )
+    rows_imported["common_place"] = insert_rows(
+        target_conn,
+        "INSERT INTO common_place (id, name) VALUES (%(id)s, %(name)s)",
+        [{"id": row["id"], "name": truncate(row["name"], 150)} for row in place_rows if row["id"] == row["kept_id"]],
+    )
+    institution_place_rows = fetch_rows(
+        legacy_conn, f"SELECT id, name FROM ({INSTITUTION_ONLY_PLACES_SQL}) institution_places ORDER BY id"
+    )
+    if institution_place_rows:
+        rows_imported["common_place"] += insert_rows(
+            target_conn,
+            "INSERT INTO common_place (id, name) VALUES (%(id)s, %(name)s)",
+            [{"id": row["id"], "name": truncate(row["name"], 150)} for row in institution_place_rows],
+        )
+
     format_rows = fetch_rows(legacy_conn, "SELECT id, name FROM digipal_format ORDER BY id")
     rows_imported["manuscripts_itemformat"] = insert_rows(
         target_conn,
@@ -2439,7 +2691,18 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
     repository_rows = fetch_rows(
         legacy_conn,
         """
-        SELECT r.id, r.name, r.short_name, r.url, p.name AS place
+        SELECT
+          r.id,
+          r.name,
+          r.short_name,
+          r.url,
+          p.name AS place,
+          (
+            SELECT min(kept.id)
+            FROM digipal_place linked
+            JOIN digipal_place kept ON lower(coalesce(kept.name, '')) = lower(coalesce(linked.name, ''))
+            WHERE linked.id = r.place_id
+          ) AS place_id
         FROM digipal_repository r
         LEFT JOIN digipal_place p ON p.id = r.place_id
         ORDER BY r.id
@@ -2447,14 +2710,13 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
     )
     repositories = []
     for row in repository_rows:
-        label = repository_label(int(row["id"]), row["name"], row["short_name"])
-        place = truncate(row["place"] or "", 50)
+        label = repository_label(int(row["id"]), row["name"], row["short_name"], mapping=ctx.source_mapping)
         repositories.append(
             {
                 "id": row["id"],
                 "name": truncate(row["name"] or label, 100),
                 "label": label,
-                "place": place,
+                "place_id": row["place_id"],
                 "url": row["url"] or None,
                 "type": repository_type(row["place"]),
             }
@@ -2462,8 +2724,8 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
     rows_imported["manuscripts_repository"] = insert_rows(
         target_conn,
         """
-        INSERT INTO manuscripts_repository (id, name, label, place, url, type)
-        VALUES (%(id)s, %(name)s, %(label)s, %(place)s, %(url)s, %(type)s)
+        INSERT INTO manuscripts_repository (id, name, label, place_id, url, type)
+        VALUES (%(id)s, %(name)s, %(label)s, %(place_id)s, %(url)s, %(type)s)
         """,
         repositories,
     )
@@ -2495,7 +2757,9 @@ def import_symbols(ctx: ImportContext) -> dict[str, int]:
             {
                 "id": row["id"],
                 "name": text_or_blank(row["name"]),
-                "type": character_type(row["ontograph_type_name"], character_id=int(row["id"])),
+                "type": character_type(
+                    row["ontograph_type_name"], character_id=int(row["id"]), mapping=ctx.source_mapping
+                ),
             }
             for row in character_rows
         ],
@@ -2608,6 +2872,33 @@ def import_symbols(ctx: ImportContext) -> dict[str, int]:
         allograph_position_rows,
     )
     return rows_imported
+
+
+def merge_origin_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+    for row in sorted(rows, key=lambda row: row["id"]):
+        groups.setdefault((row["historical_item_id"], row["place_id"]), []).append(row)
+    merged: list[dict[str, Any]] = []
+    for group in groups.values():
+        kept = group[0]
+        evidence = text_or_blank(kept["evidence"])
+        if len(group) > 1:
+            parts: list[str] = []
+            for row in group:
+                text = text_or_blank(row["evidence"]).strip()
+                if text and text not in parts:
+                    parts.append(text)
+            evidence = "; ".join(parts)
+        merged.append(
+            {
+                "id": kept["id"],
+                "historical_item_id": kept["historical_item_id"],
+                "place_id": kept["place_id"],
+                "evidence": evidence,
+                "dubitable": any(bool(row["dubitable"]) for row in group),
+            }
+        )
+    return merged
 
 
 def import_manuscripts(ctx: ImportContext) -> dict[str, int]:
@@ -2758,39 +3049,68 @@ def import_manuscripts(ctx: ImportContext) -> dict[str, int]:
         ],
     )
 
+    origin_rows = fetch_rows(legacy_conn, f"SELECT * FROM ({ORIGIN_PLACES_SQL}) origins ORDER BY origins.id")
+    rows_imported["manuscripts_historicalitemorigin"] = insert_rows(
+        target_conn,
+        """
+        INSERT INTO manuscripts_historicalitemorigin (id, historical_item_id, place_id, evidence, dubitable)
+        VALUES (%(id)s, %(historical_item_id)s, %(place_id)s, %(evidence)s, %(dubitable)s)
+        """,
+        merge_origin_rows(origin_rows),
+    )
+
+    links_policy = ctx.source_mapping.item_part_links
+    placeholder_id = links_policy.placeholder_id
     item_part_rows = fetch_rows(
         legacy_conn,
         """
-        SELECT
-          ip.id,
-          ip.current_item_id,
-          ip.custom_label,
-          ip.locus AS item_part_locus,
-          ipi.historical_item_id,
-          ipi.locus AS item_link_locus
+        SELECT ip.id, ip.current_item_id, ip.custom_label, ip.locus AS item_part_locus
         FROM digipal_itempart ip
-        JOIN digipal_itempartitem ipi ON ipi.item_part_id = ip.id
         ORDER BY ip.id
         """,
     )
-    item_parts = [
-        {
-            "id": row["id"],
-            "current_item_id": row["current_item_id"],
-            "historical_item_id": row["historical_item_id"],
-            "current_item_locus": truncate(row["item_link_locus"] or row["item_part_locus"] or "", 30),
-            "custom_label": truncate(row["custom_label"] or "", 80),
-        }
-        for row in item_part_rows
-    ]
+    resolved = resolve_item_part_links(
+        [int(row["id"]) for row in item_part_rows], fetch_rows(legacy_conn, ITEM_PART_LINKS_SQL), links_policy
+    )
+    if resolved["errors"]:
+        raise LegacyMigrationImportError("; ".join(resolved["errors"]))
     null_image_count = int(scalar(legacy_conn, "SELECT count(*) FROM digipal_image WHERE item_part_id IS NULL"))
+    if placeholder_id is not None and (resolved["unlinked"] or null_image_count):
+        placeholder = links_policy.placeholder_historical_item
+        assert placeholder is not None
+        rows_imported["manuscripts_historicalitem"] += insert_rows(
+            target_conn,
+            "INSERT INTO manuscripts_historicalitem (id, type) VALUES (%(id)s, %(type)s)",
+            [
+                {
+                    "id": placeholder.id,
+                    "type": historical_item_type(
+                        placeholder.type,
+                        historical_item_id=placeholder.id,
+                        allowed_values=ctx.backend_contract.historical_item_type_values,
+                    ),
+                }
+            ],
+        )
+    item_parts = []
+    for row in item_part_rows:
+        link = resolved["chosen"][int(row["id"])]
+        item_parts.append(
+            {
+                "id": row["id"],
+                "current_item_id": row["current_item_id"],
+                "historical_item_id": link["historical_item_id"] if link else placeholder_id,
+                "current_item_locus": truncate((link or {}).get("locus") or row["item_part_locus"] or "", 30),
+                "custom_label": truncate(row["custom_label"] or "", 80),
+            }
+        )
     if null_image_count:
         item_parts.insert(
             0,
             {
                 "id": -1,
-                "current_item_id": 2,
-                "historical_item_id": 1,
+                "current_item_id": None if placeholder_id is not None else 2,
+                "historical_item_id": placeholder_id if placeholder_id is not None else 1,
                 "current_item_locus": "-public.manuscripts_itemimage",
                 "custom_label": "Created for all the nulls contained in public.digipal_image ",
             },
@@ -2824,7 +3144,12 @@ def import_manuscripts(ctx: ImportContext) -> dict[str, int]:
             {
                 "id": row["id"],
                 "item_part_id": row["item_part_id"] or -1,
-                "image": truncate(legacy_image_path(row["iipimage"], row["image"]), 200),
+                "image": truncate(
+                    legacy_image_path(
+                        row["iipimage"], row["image"], image_id=int(row["id"]), mapping=ctx.source_mapping
+                    ),
+                    200,
+                ),
                 "locus": truncate(row["locus"] or "", 72),
             }
             for row in image_rows
@@ -2833,22 +3158,69 @@ def import_manuscripts(ctx: ImportContext) -> dict[str, int]:
     return rows_imported
 
 
+def assign_hand_display_orders(hands: list[dict[str, Any]]) -> None:
+    """Number each item part's hands 1, 2, … like backend migration scribes 0019 does.
+
+    The backend replaced Hand.num/priority/is_default with one display_order. Legacy hands
+    have no priority/default flag, so the order is legacy ``num``, then name, then id.
+    """
+
+    position_by_part: dict[Any, int] = {}
+    for hand in sorted(
+        hands,
+        key=lambda h: (h["item_part_id"] is None, h["item_part_id"] or 0, h["num"], h["name"].casefold(), h["id"]),
+    ):
+        position = position_by_part.get(hand["item_part_id"], 0) + 1
+        position_by_part[hand["item_part_id"]] = position
+        hand["display_order"] = position
+
+
 def import_scribes_hands(ctx: ImportContext) -> dict[str, int]:
     legacy_conn = ctx.legacy_conn
     target_conn = ctx.target_conn
     rows_imported: dict[str, int] = {}
 
-    scribe_rows = fetch_rows(legacy_conn, "SELECT id, name FROM digipal_scribe ORDER BY id")
-    scribes = [{"id": -1, "name": "[name] update records relations later", "scriptorium": "", "period_id": None}]
+    scribe_rows = fetch_rows(
+        legacy_conn,
+        f"""
+        SELECT
+          scribe.id,
+          scribe.name,
+          (
+            SELECT coalesce(
+              (
+                SELECT min(existing.id)
+                FROM digipal_place existing
+                WHERE lower(coalesce(existing.name, '')) = lower(coalesce(institution.name, ''))
+              ),
+              (
+                SELECT institution_places.id
+                FROM ({INSTITUTION_ONLY_PLACES_SQL}) institution_places
+                WHERE institution_places.name_key = lower(coalesce(institution.name, ''))
+              )
+            )
+            FROM digipal_institution institution
+            WHERE institution.id = scribe.scriptorium_id
+          ) AS scriptorium_id
+        FROM digipal_scribe scribe
+        ORDER BY scribe.id
+        """,
+    )
+    scribes = [{"id": -1, "name": "[name] update records relations later", "scriptorium_id": None, "period_id": None}]
     scribes.extend(
-        {"id": row["id"], "name": text_or_blank(row["name"]), "scriptorium": "", "period_id": None}
+        {
+            "id": row["id"],
+            "name": text_or_blank(row["name"]),
+            "scriptorium_id": row["scriptorium_id"],
+            "period_id": None,
+        }
         for row in scribe_rows
     )
     rows_imported["scribes_scribe"] = insert_rows(
         target_conn,
         """
-        INSERT INTO scribes_scribe (id, name, scriptorium, period_id)
-        VALUES (%(id)s, %(name)s, %(scriptorium)s, %(period_id)s)
+        INSERT INTO scribes_scribe (id, name, scriptorium_id, period_id)
+        VALUES (%(id)s, %(name)s, %(scriptorium_id)s, %(period_id)s)
         """,
         scribes,
     )
@@ -2869,7 +3241,12 @@ def import_scribes_hands(ctx: ImportContext) -> dict[str, int]:
           scribe_id,
           script_id,
           assigned_date_id,
-          assigned_place_id,
+          (
+            SELECT min(kept.id)
+            FROM digipal_place assigned
+            JOIN digipal_place kept ON lower(coalesce(kept.name, '')) = lower(coalesce(assigned.name, ''))
+            WHERE assigned.id = digipal_hand.assigned_place_id
+          ) AS assigned_place_id,
           label,
           display_label,
           internal_note,
@@ -2881,6 +3258,7 @@ def import_scribes_hands(ctx: ImportContext) -> dict[str, int]:
         """,
     )
     hands = []
+    hand_descriptions = []
     for row in hand_rows:
         description_parts = [
             str(value).strip()
@@ -2895,25 +3273,33 @@ def import_scribes_hands(ctx: ImportContext) -> dict[str, int]:
                 "script_id": row["script_id"],
                 "name": truncate(row["label"] or row["display_label"] or f"Hand {row['id']}", 100),
                 "num": row["num"] or 1,
-                "priority": 0,
-                "is_default": False,
                 "date_id": row["assigned_date_id"],
-                "place": "",
-                "description": "\n\n".join(description_parts),
+                "place_id": row["assigned_place_id"],
             }
         )
+        if description_parts:
+            hand_descriptions.append({"hand_id": row["id"], "content": "\n\n".join(description_parts)})
+    assign_hand_display_orders(hands)
     rows_imported["scribes_hand"] = insert_rows(
         target_conn,
         """
         INSERT INTO scribes_hand (
-          id, scribe_id, item_part_id, script_id, name, num, priority, is_default, date_id, place, description
+          id, scribe_id, item_part_id, script_id, name, display_order, date_id, place_id
         )
         VALUES (
-          %(id)s, %(scribe_id)s, %(item_part_id)s, %(script_id)s, %(name)s, %(num)s, %(priority)s,
-          %(is_default)s, %(date_id)s, %(place)s, %(description)s
+          %(id)s, %(scribe_id)s, %(item_part_id)s, %(script_id)s, %(name)s, %(display_order)s,
+          %(date_id)s, %(place_id)s
         )
         """,
         hands,
+    )
+    rows_imported["scribes_handdescription"] = insert_rows(
+        target_conn,
+        """
+        INSERT INTO scribes_handdescription (hand_id, content)
+        VALUES (%(hand_id)s, %(content)s)
+        """,
+        hand_descriptions,
     )
 
     hand_image_rows = fetch_rows(
@@ -3585,7 +3971,11 @@ def run_import(options: ImportOptions) -> ImportReport:
             backend_contract = load_backend_contract(options.backend_root)
         except BackendContractError as exc:
             raise LegacyMigrationImportError(str(exc)) from exc
-        source_profile = build_source_profile(legacy_conn, backend_contract)
+        try:
+            source_mapping = load_source_mapping(options.source_mapping_path)
+        except SourceMappingError as exc:
+            raise LegacyMigrationImportError(str(exc)) from exc
+        source_profile = build_source_profile(legacy_conn, backend_contract, source_mapping)
         source_warnings = source_profile_warnings(source_profile)
         execute_blockers = source_profile_blockers(
             source_profile,
@@ -3668,6 +4058,7 @@ def run_import(options: ImportOptions) -> ImportReport:
             backend_contract,
             publication_author_assignments=publication_author_assignments,
             pages_config=pages_config,
+            source_mapping=source_mapping,
         )
         phase_results: list[PhaseResult] = []
 
@@ -3677,6 +4068,7 @@ def run_import(options: ImportOptions) -> ImportReport:
                 legacy_conn,
                 phase,
                 unsupported_description_policy=options.unsupported_description_policy,
+                mapping=source_mapping,
             )
             imported: dict[str, int] = {}
             skipped: dict[str, int] = {}
@@ -3811,6 +4203,7 @@ def run_import(options: ImportOptions) -> ImportReport:
                 target_url=target_url,
                 publication_author_policy=publication_author_policy,
                 backend_root=options.backend_root,
+                source_mapping=source_mapping,
             )
         except LegacyMigrationAuditError as exc:
             raise LegacyMigrationImportError(f"Post-import audit failed to run: {exc}") from exc
@@ -3828,6 +4221,7 @@ def run_import(options: ImportOptions) -> ImportReport:
             "unsupported_description_policy": options.unsupported_description_policy,
             "unsupported_catalogue_number_policy": CATALOGUE_NUMBER_POLICY_SKIP_UNSUPPORTED,
             "publication_author_policy": publication_author_policy_report,
+            "source_mapping": source_mapping.report(),
         },
         generated_artifacts=generated_artifacts,
         source_profile=source_profile,
