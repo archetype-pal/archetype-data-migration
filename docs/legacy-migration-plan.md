@@ -100,7 +100,7 @@ The current target is clearly a selective migration, not a full clone:
 | `digipal_graphcomponent` | `annotations_graphcomponent` | Mostly preserved but filtered. |
 | `digipal_graphcomponent_features` | `annotations_graphcomponent_features` | Mostly preserved but filtered. |
 | `digipal_graph_aspects` | `annotations_graph_positions` | Re-keyed and filtered with graph rows; six fewer rows in the current target snapshot. |
-| `blog_blogpost` plus `blog_blogpost_categories` | `publications_publication` | Id-preserved publication rows; categories drive type flags; author ids need special handling. |
+| `blog_blogpost` plus `blog_blogpost_categories` | `publications_publication` | Id-preserved publication rows; legacy drafts stay Draft, published posts outside their publish or expiry window become Draft, and any status other than draft or published blocks the phase; categories drive type flags; author ids need special handling. |
 | `generic_assignedkeyword` plus `generic_keyword` | `publications_publication_keywords` | Blog-post keyword assignments re-keyed through tagulous keywords. |
 | `digipal_carouselitem` | `publications_carouselitem` | Id-preserved; field names transformed; image paths are mapped exactly from legacy `/media/uploads/Carousel/...` to canonical `carousel/...` values and audited by id; carousel links rewritten to current frontend routes. |
 | none | `worksets_workset` | Target-only user-saved lightbox/citable collection feature; row count depends on the target environment. |

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -50,6 +51,7 @@ _AUDIT_CAROUSEL_PREFIXES: tuple[tuple[str, ...], ...] = (
     ("carousel",),
 )
 _AUDIT_CAROUSEL_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+_AUDIT_PUBLICATION_STATUSES: dict[int, str] = {1: "Draft", 2: "Published"}
 _AUDIT_CURATED_CAROUSEL_TITLES: dict[int, tuple[str, str]] = {
     5: (
         'About Models of Authority.</a> <span style="font-size: 75%">Detail from '
@@ -961,10 +963,13 @@ VALUE_AUDIT_COVERAGE: tuple[ValueAuditCoverage, ...] = (
     ValueAuditCoverage(
         entity_key="publications",
         target_table="publications_publication",
-        audited_fields=("content", "media references"),
-        check_keys=("publication_media_paths", "publication_legacy_project_links"),
+        audited_fields=("content", "media references", "status"),
+        check_keys=("publication_media_paths", "publication_legacy_project_links", "publication_statuses"),
         coverage_type="content invariant",
-        notes="Checks migrated publication HTML for approved media paths and unresolved current-project links.",
+        notes=(
+            "Checks migrated publication HTML for approved media paths and unresolved current-project links, and "
+            "each publication status against its legacy blog post status by id."
+        ),
     ),
 )
 
@@ -2704,6 +2709,115 @@ def check_carousel_urls(target_conn: Connection[Any]) -> CheckResult:
     )
 
 
+def _audited_publication_status(
+    status: Any, publish_date: datetime | None, expiry_date: datetime | None, *, publication_id: int, now: datetime
+) -> str:
+    try:
+        expected = _AUDIT_PUBLICATION_STATUSES[int(status)]
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f"Unsupported legacy blog post status for blog post id {publication_id}: {status!r}") from None
+    if expected != "Published":
+        return expected
+    if publish_date is not None and _audit_utc(publish_date) > now:
+        return "Draft"
+    if expiry_date is not None and _audit_utc(expiry_date) < now:
+        return "Draft"
+    return expected
+
+
+def _audit_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def check_publication_statuses(
+    legacy_conn: Connection[Any], target_conn: Connection[Any], now: datetime | None = None
+) -> CheckResult:
+    now = now or datetime.now(tz=UTC)
+    legacy_rows = _dict_rows(
+        legacy_conn,
+        """
+        SELECT id, status, publish_date, expiry_date
+        FROM blog_blogpost
+        ORDER BY id
+        """,
+    )
+    target_rows = _dict_rows(
+        target_conn,
+        """
+        SELECT id, status
+        FROM publications_publication
+        ORDER BY id
+        """,
+    )
+    target_by_id = {int(row["id"]): row.get("status") for row in target_rows}
+    problems: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+
+    for legacy_row in legacy_rows:
+        row_id = int(legacy_row["id"])
+        try:
+            expected = _audited_publication_status(
+                legacy_row.get("status"),
+                legacy_row.get("publish_date"),
+                legacy_row.get("expiry_date"),
+                publication_id=row_id,
+                now=now,
+            )
+        except ValueError as exc:
+            problems.append(
+                {
+                    "id": row_id,
+                    "reason": "unsupported_source_status",
+                    "source_status": legacy_row.get("status"),
+                    "actual": target_by_id.get(row_id),
+                    "error": str(exc),
+                }
+            )
+            continue
+
+        counts[expected] = counts.get(expected, 0) + 1
+        if row_id not in target_by_id:
+            problems.append({"id": row_id, "reason": "missing_target_row", "expected": expected, "actual": None})
+            continue
+
+        actual = target_by_id[row_id]
+        if actual != expected:
+            problems.append(
+                {
+                    "id": row_id,
+                    "reason": "target_status_mismatch",
+                    "source_status": legacy_row.get("status"),
+                    "publish_date": legacy_row.get("publish_date"),
+                    "expiry_date": legacy_row.get("expiry_date"),
+                    "expected": expected,
+                    "actual": actual,
+                }
+            )
+
+    if problems:
+        return CheckResult(
+            key="publication_statuses",
+            title="Publication statuses",
+            status="fail",
+            summary=(
+                f"{len(problems)} legacy blog post(s) have a target publication status that differs from the "
+                "expected one: 1 is Draft, 2 is Published unless outside its publish or expiry window, any other "
+                "status is unsupported. A legacy draft may be public."
+            ),
+            details=problems,
+        )
+
+    return CheckResult(
+        key="publication_statuses",
+        title="Publication statuses",
+        status="ok",
+        summary=(
+            f"All {len(legacy_rows)} publication status(es) match their legacy blog post by id: "
+            f"{counts.get('Draft', 0)} Draft, {counts.get('Published', 0)} Published."
+        ),
+    )
+
+
 def check_publication_media_paths(target_conn: Connection[Any]) -> CheckResult:
     bad_rows = _dict_rows(
         target_conn,
@@ -2923,6 +3037,7 @@ def run_audit(
             check_carousel_image_paths(legacy_conn, target_conn),
             check_carousel_titles(legacy_conn, target_conn),
             check_carousel_urls(target_conn),
+            check_publication_statuses(legacy_conn, target_conn),
             check_publication_media_paths(target_conn),
             check_publication_legacy_project_links(target_conn),
             check_operator_helper_tables_absent(target_conn),

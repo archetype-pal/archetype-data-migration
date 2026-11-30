@@ -25,6 +25,7 @@ from typing import Any
 import unicodedata
 from urllib.parse import urlparse
 
+LEGACY_STATUS_DRAFT = 1
 LEGACY_STATUS_PUBLISHED = 2
 LEGACY_TOP_MENU = "1"
 LEGACY_FOOTER_MENU = "3"
