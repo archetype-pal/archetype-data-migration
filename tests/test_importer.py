@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import json
 
 import pytest
@@ -23,6 +24,7 @@ from migration_toolkit.importer import (
     LegacyMigrationImportError,
     PhaseResult,
     PublicationGraphLinkTarget,
+    PublicationStatusError,
     audit_failure_summary,
     carousel_image_path,
     carousel_image_path_profile,
@@ -50,6 +52,8 @@ from migration_toolkit.importer import (
     parse_date_weights,
     place_list_profile,
     publication_link_rewrite_warnings,
+    publication_status,
+    publication_status_profile,
     repository_label,
     repository_type,
     resolve_publication_author_assignments,
@@ -404,13 +408,49 @@ def test_import_publications_imports_generic_keywords_not_category_labels(monkey
                     "content": "",
                     "description": "",
                     "allow_comments": True,
+                    "status": 2,
                     "publish_date": None,
+                    "expiry_date": None,
                     "created": None,
                     "updated": None,
                     "is_blog_post": True,
                     "is_news": False,
                     "is_featured": False,
-                }
+                },
+                {
+                    "id": 5,
+                    "legacy_author_id": 1,
+                    "title": "Draft title",
+                    "slug": "draft-title",
+                    "content": "",
+                    "description": "",
+                    "allow_comments": True,
+                    "status": 1,
+                    "publish_date": None,
+                    "expiry_date": None,
+                    "created": None,
+                    "updated": None,
+                    "is_blog_post": True,
+                    "is_news": False,
+                    "is_featured": False,
+                },
+                {
+                    "id": 6,
+                    "legacy_author_id": 1,
+                    "title": "Scheduled title",
+                    "slug": "scheduled-title",
+                    "content": "",
+                    "description": "",
+                    "allow_comments": True,
+                    "status": 2,
+                    "publish_date": datetime(2999, 1, 1, tzinfo=UTC),
+                    "expiry_date": None,
+                    "created": None,
+                    "updated": None,
+                    "is_blog_post": True,
+                    "is_news": False,
+                    "is_featured": False,
+                },
             ],
             [{"id": 99, "publication_id": 4, "tagulous_publication_keywords_id": 16}],
             [],
@@ -422,6 +462,7 @@ def test_import_publications_imports_generic_keywords_not_category_labels(monkey
         return next(fetch_responses)
 
     inserted = {}
+    inserted_queries = {}
 
     def fake_insert_rows(_conn, query, rows):
         if "INSERT INTO publications_tagulous_publication_keywords" in query:
@@ -435,6 +476,7 @@ def test_import_publications_imports_generic_keywords_not_category_labels(monkey
         else:
             raise AssertionError(query)
         inserted[key] = list(rows)
+        inserted_queries[key] = query
         return len(inserted[key])
 
     monkeypatch.setattr("migration_toolkit.importer.publication_link_rewrite_maps", lambda *_args: ({}, {}, set(), {}))
@@ -461,11 +503,87 @@ def test_import_publications_imports_generic_keywords_not_category_labels(monkey
     assert inserted["keyword_links"] == [{"id": 99, "publication_id": 4, "tagulous_publication_keywords_id": 16}]
     assert inserted["publications"][0]["author_id"] == 7
     assert inserted["publications"][0]["is_blog_post"] is True
+    assert [row["status"] for row in inserted["publications"]] == ["Published", "Draft", "Draft"]
+    assert "%(status)s" in inserted_queries["publications"]
+    assert "'Published'" not in inserted_queries["publications"]
+    assert "b.expiry_date" in fetch_queries[1]
     assert "generic_keyword" in fetch_queries[0]
     assert "generic_assignedkeyword" in fetch_queries[0]
     assert "blog_blogpost_categories" not in fetch_queries[0]
     assert "generic_assignedkeyword" in fetch_queries[2]
     assert "blog_blogpost_categories" not in fetch_queries[2]
+
+
+@pytest.mark.parametrize(("legacy", "expected"), ((1, "Draft"), (2, "Published"), ("1", "Draft")))
+def test_publication_status_maps_legacy_blog_post_status(legacy, expected):
+    assert publication_status(legacy) == expected
+
+
+@pytest.mark.parametrize("legacy", (None, 0, 3, "", "published"))
+def test_publication_status_rejects_unknown_values_instead_of_publishing(legacy):
+    with pytest.raises(PublicationStatusError, match="Unsupported legacy blog post status for blog post id 7"):
+        publication_status(legacy, publication_id=7)
+
+
+NOW = datetime(2026, 12, 3, 12, tzinfo=UTC)
+PAST = datetime(2020, 1, 1, tzinfo=UTC)
+FUTURE = datetime(2999, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("publish_date", "expiry_date", "expected"),
+    (
+        (PAST, FUTURE, "Published"),
+        (FUTURE, None, "Draft"),
+        (PAST, PAST, "Draft"),
+        (datetime(2999, 1, 1), None, "Draft"),
+        (datetime(2020, 1, 1), datetime(2999, 1, 1), "Published"),
+        (None, datetime(2020, 1, 1), "Draft"),
+        (None, None, "Published"),
+    ),
+)
+def test_publication_status_drafts_a_published_post_outside_its_window(publish_date, expiry_date, expected):
+    assert publication_status(2, publish_date, expiry_date, now=NOW) == expected
+
+
+@pytest.mark.parametrize(("publish_date", "expiry_date"), ((PAST, FUTURE), (FUTURE, None), (None, PAST), (None, None)))
+def test_publication_status_keeps_a_legacy_draft_as_draft_whatever_its_window(publish_date, expiry_date):
+    assert publication_status(1, publish_date, expiry_date, now=NOW) == "Draft"
+
+
+def test_publication_status_rejects_unknown_status_even_outside_its_window():
+    with pytest.raises(PublicationStatusError):
+        publication_status(3, FUTURE, None, now=NOW)
+
+
+def test_publication_status_profile_counts_statuses_and_records_invalid_rows(monkeypatch):
+    rows = [
+        {"id": 1, "title": "Published post", "status": 2, "publish_date": PAST, "expiry_date": None},
+        {"id": 2, "title": "Draft post", "status": 1, "publish_date": FUTURE, "expiry_date": None},
+        {"id": 3, "title": "Another published post", "status": 2, "publish_date": None, "expiry_date": None},
+        {"id": 4, "title": "Unknown post", "status": 3, "publish_date": None, "expiry_date": None},
+        {"id": 5, "title": "Scheduled post", "status": 2, "publish_date": FUTURE, "expiry_date": None},
+        {"id": 6, "title": "Expired post", "status": 2, "publish_date": PAST, "expiry_date": PAST},
+    ]
+    queries = []
+
+    def fake_fetch_rows(_conn, query, _params=None):
+        queries.append(query)
+        return rows
+
+    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", fake_fetch_rows)
+
+    profile = publication_status_profile(None, now=NOW)
+
+    assert "expiry_date" in queries[0]
+    assert profile["row_count"] == 6
+    assert profile["valid_count"] == 5
+    assert profile["invalid_count"] == 1
+    assert profile["distribution"] == {"Draft": 3, "Published": 2}
+    assert profile["invalid"][0]["id"] == 4
+    assert profile["invalid"][0]["status"] == 3
+    assert profile["outside_window_count"] == 2
+    assert [row["id"] for row in profile["outside_window"]] == [5, 6]
 
 
 def test_import_core_vocabularies_imports_places_and_merges_case_duplicates(monkeypatch):
@@ -1752,6 +1870,52 @@ def test_source_profile_blockers_reject_invalid_carousel_titles_before_publicati
         source_warnings=warnings,
     )
     assert report.status == "warn"
+
+
+def test_source_profile_blockers_reject_unknown_publication_statuses_before_publication_writes():
+    profile = {
+        "description_relationships": {
+            "counts": {
+                "historical_only": 0,
+                "text_only": 0,
+                "both_links": 0,
+                "neither_link": 0,
+                "dangling_historical_item": 0,
+            },
+            "samples": {},
+        },
+        "allograph_character_integrity": {"missing_character_count": 0, "sample": []},
+        "publication_statuses": {"invalid_count": 1},
+    }
+
+    assert source_profile_blockers(profile, ("image_text",)) == []
+    blockers = source_profile_blockers(profile, ("publications",))
+    assert len(blockers) == 1
+    assert "blog post status values" in blockers[0]
+    warnings = source_profile_warnings(profile)
+    assert warnings[-1] == "Legacy blog_blogpost contains unsupported status values: 1"
+
+
+def test_source_profile_warns_but_does_not_block_on_published_posts_outside_their_window():
+    profile = {
+        "description_relationships": {
+            "counts": {
+                "historical_only": 0,
+                "text_only": 0,
+                "both_links": 0,
+                "neither_link": 0,
+                "dangling_historical_item": 0,
+            },
+            "samples": {},
+        },
+        "allograph_character_integrity": {"missing_character_count": 0, "sample": []},
+        "publication_statuses": {"invalid_count": 0, "outside_window_count": 2},
+    }
+
+    assert source_profile_blockers(profile, ("publications",)) == []
+    assert source_profile_warnings(profile) == [
+        "Legacy blog_blogpost contains published posts outside their publish or expiry window, imported as Draft: 2"
+    ]
 
 
 def test_unsupported_description_count_excludes_both_link_rows():

@@ -44,6 +44,10 @@ from migration_toolkit.backend_contract import (
 )
 from migration_toolkit.carousel import CarouselImagePathError, CarouselTitleError, carousel_image_path, carousel_title
 from migration_toolkit.pages import (
+    LEGACY_STATUS_DRAFT,
+    LEGACY_STATUS_PUBLISHED,
+    TARGET_STATUS_DRAFT,
+    TARGET_STATUS_PUBLISHED,
     PagesConfig,
     PagesConfigError,
     PagesPlan,
@@ -73,6 +77,10 @@ class CharacterTypeError(ValueError):
 
 class HistoricalItemTypeError(ValueError):
     """A legacy historical item type cannot be mapped to current backend choices."""
+
+
+class PublicationStatusError(ValueError):
+    pass
 
 
 YEAR_RE = re.compile(r"(?<!\d)([1-2]\d{3}|[5-9]\d{2})(?!\d)")
@@ -978,6 +986,45 @@ def truncate(value: Any, max_length: int, default: str = "") -> str:
 
 def text_or_blank(value: Any) -> str:
     return "" if value is None else str(value)
+
+
+LEGACY_PUBLICATION_STATUSES = {
+    LEGACY_STATUS_DRAFT: TARGET_STATUS_DRAFT,
+    LEGACY_STATUS_PUBLISHED: TARGET_STATUS_PUBLISHED,
+}
+
+
+def publication_outside_window(publish_date: datetime | None, expiry_date: datetime | None, now: datetime) -> bool:
+    return any(
+        (
+            publish_date is not None and _utc_aware(publish_date) > now,
+            expiry_date is not None and _utc_aware(expiry_date) < now,
+        )
+    )
+
+
+def _utc_aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def publication_status(
+    value: Any,
+    publish_date: datetime | None = None,
+    expiry_date: datetime | None = None,
+    *,
+    now: datetime | None = None,
+    publication_id: int | None = None,
+) -> str:
+    context = f" for blog post id {publication_id}" if publication_id is not None else ""
+    try:
+        status = LEGACY_PUBLICATION_STATUSES[int(value)]
+    except (KeyError, TypeError, ValueError):
+        raise PublicationStatusError(f"Unsupported legacy blog post status{context}: {value!r}") from None
+    if status == TARGET_STATUS_PUBLISHED and publication_outside_window(
+        publish_date, expiry_date, now or datetime.now(tz=UTC)
+    ):
+        return TARGET_STATUS_DRAFT
+    return status
 
 
 def repository_label(
@@ -2134,6 +2181,48 @@ def legacy_publication_author_ids(legacy_conn: Connection[Any]) -> list[int]:
     return [int(row["id"]) for row in legacy_publication_author_profile(legacy_conn)["authors"]]
 
 
+def publication_status_profile(legacy_conn: Connection[Any], now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(tz=UTC)
+    rows = fetch_rows(
+        legacy_conn,
+        """
+        SELECT id, title, status, publish_date, expiry_date
+        FROM blog_blogpost
+        ORDER BY id
+        """,
+    )
+    invalid: list[dict[str, Any]] = []
+    outside_window: list[dict[str, Any]] = []
+    distribution: dict[str, int] = {}
+    for row in rows:
+        try:
+            target_status = publication_status(
+                row["status"], row["publish_date"], row["expiry_date"], now=now, publication_id=int(row["id"])
+            )
+        except PublicationStatusError as exc:
+            invalid.append({"id": row["id"], "title": row["title"], "status": row["status"], "error": str(exc)})
+            continue
+        if target_status == TARGET_STATUS_DRAFT and int(row["status"]) == LEGACY_STATUS_PUBLISHED:
+            outside_window.append(
+                {
+                    "id": row["id"],
+                    "title": row["title"],
+                    "publish_date": row["publish_date"],
+                    "expiry_date": row["expiry_date"],
+                }
+            )
+        distribution[target_status] = distribution.get(target_status, 0) + 1
+    return {
+        "row_count": len(rows),
+        "valid_count": len(rows) - len(invalid),
+        "invalid_count": len(invalid),
+        "outside_window_count": len(outside_window),
+        "distribution": dict(sorted(distribution.items())),
+        "invalid": invalid,
+        "outside_window": outside_window,
+    }
+
+
 def carousel_image_path_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
     rows = fetch_rows(
         legacy_conn,
@@ -2249,6 +2338,7 @@ def build_source_profile(
         "character_types": character_type_profile(legacy_conn, mapping),
         "item_part_links": item_part_link_profile(legacy_conn, mapping),
         "legacy_publication_authors": legacy_publication_author_profile(legacy_conn),
+        "publication_statuses": publication_status_profile(legacy_conn),
         "carousel_image_paths": carousel_image_path_profile(legacy_conn),
         "carousel_titles": carousel_title_profile(legacy_conn),
     }
@@ -2365,6 +2455,15 @@ def source_profile_warnings(profile: dict[str, Any]) -> list[str]:
         warnings.append(
             f"Legacy digipal_carouselitem contains titles that cannot be mapped safely: {invalid_carousel_titles}"
         )
+    invalid_publication_statuses = int(profile.get("publication_statuses", {}).get("invalid_count", 0))
+    if invalid_publication_statuses:
+        warnings.append(f"Legacy blog_blogpost contains unsupported status values: {invalid_publication_statuses}")
+    outside_window_publications = int(profile.get("publication_statuses", {}).get("outside_window_count", 0))
+    if outside_window_publications:
+        warnings.append(
+            "Legacy blog_blogpost contains published posts outside their publish or expiry window, imported as "
+            f"Draft: {outside_window_publications}"
+        )
     return warnings
 
 
@@ -2430,6 +2529,12 @@ def source_profile_blockers(
         blockers.append(
             "The publications phase contains carousel titles that cannot be mapped safely. "
             "Review source_profile.carousel_titles.invalid and define an explicit source-to-target mapping."
+        )
+    if "publications" in phases and int(profile.get("publication_statuses", {}).get("invalid_count", 0)):
+        blockers.append(
+            "The publications phase contains blog post status values other than draft (1) and published (2). "
+            "Review source_profile.publication_statuses.invalid and repair the source data; no post is published "
+            "without a reviewed status."
         )
     return blockers
 
@@ -3581,7 +3686,9 @@ def import_publications(ctx: ImportContext) -> dict[str, int]:
           b.content,
           b.description,
           b.allow_comments,
+          b.status,
           b.publish_date,
+          b.expiry_date,
           b.created,
           b.updated,
           EXISTS (
@@ -3605,6 +3712,7 @@ def import_publications(ctx: ImportContext) -> dict[str, int]:
     )
     publication_insert_rows = []
     publication_url_rewrites = legacy_publication_url_rewrite_map(publication_rows)
+    now = datetime.now(tz=UTC)
     for row in publication_rows:
         content, content_stats = rewrite_legacy_publication_links(
             text_or_blank(row["content"]),
@@ -3632,6 +3740,9 @@ def import_publications(ctx: ImportContext) -> dict[str, int]:
                 "content": content,
                 "preview": preview,
                 "author_id": ctx.publication_author_assignments[int(row["legacy_author_id"])],
+                "status": publication_status(
+                    row["status"], row["publish_date"], row["expiry_date"], now=now, publication_id=int(row["id"])
+                ),
                 "is_blog_post": row["is_blog_post"],
                 "is_news": row["is_news"],
                 "is_featured": row["is_featured"],
@@ -3650,7 +3761,7 @@ def import_publications(ctx: ImportContext) -> dict[str, int]:
           allow_comments, published_at, created_at, updated_at
         )
         VALUES (
-          %(id)s, %(title)s, %(slug)s, %(content)s, %(preview)s, %(author_id)s, 'Published',
+          %(id)s, %(title)s, %(slug)s, %(content)s, %(preview)s, %(author_id)s, %(status)s,
           %(is_blog_post)s, %(is_news)s, %(is_featured)s, %(allow_comments)s, %(published_at)s,
           %(created_at)s, %(updated_at)s
         )

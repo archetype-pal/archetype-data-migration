@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from commands.audit_legacy_migration import main as audit_main
 from migration_toolkit.audit import (
     ENTITY_MAPPINGS,
@@ -27,6 +29,7 @@ from migration_toolkit.audit import (
     check_publication_author_mapping,
     check_publication_legacy_project_links,
     check_publication_media_paths,
+    check_publication_statuses,
     check_repository_fields,
     check_site_label_keys,
     compare_id_sets,
@@ -153,6 +156,7 @@ def test_value_audit_coverage_reports_active_field_checks():
     assert covered["item_images"]["audited_fields"] == ["item_part_id", "image", "locus"]
     assert covered["item_images"]["check_keys"] == ["item_image_fields"]
     assert covered["carousel_items"]["audited_fields"] == ["image", "title", "url"]
+    assert "publication_statuses" in covered["publications"]["check_keys"]
     assert "current_items" not in count_or_id_only
     assert "repositories" not in count_or_id_only
     assert "image_texts" in count_or_id_only
@@ -912,6 +916,73 @@ def test_check_carousel_urls_fails_on_legacy_values(monkeypatch):
     assert result.status == "fail"
     assert "legacy route" in result.summary
     assert result.details == rows
+
+
+PUBLICATION_STATUS_NOW = datetime(2026, 12, 3, 12, tzinfo=UTC)
+
+
+def _publication_status_rows(monkeypatch, legacy, target):
+    monkeypatch.setattr(
+        "migration_toolkit.audit._dict_rows",
+        lambda conn, query, params=None: legacy if "FROM blog_blogpost" in query else target,
+    )
+
+
+def test_check_publication_statuses_passes_when_every_status_matches_by_id(monkeypatch):
+    _publication_status_rows(
+        monkeypatch,
+        [
+            {"id": 1, "status": 1, "publish_date": None, "expiry_date": None},
+            {"id": 2, "status": 2, "publish_date": datetime(2020, 1, 1), "expiry_date": None},
+            {"id": 3, "status": 2, "publish_date": datetime(2999, 1, 1, tzinfo=UTC), "expiry_date": None},
+            {"id": 4, "status": 2, "publish_date": None, "expiry_date": datetime(2020, 1, 1)},
+        ],
+        [
+            {"id": 1, "status": "Draft"},
+            {"id": 2, "status": "Published"},
+            {"id": 3, "status": "Draft"},
+            {"id": 4, "status": "Draft"},
+            {"id": 99, "status": "Published"},
+        ],
+    )
+
+    result = check_publication_statuses("legacy", "target", now=PUBLICATION_STATUS_NOW)
+
+    assert result.status == "ok"
+    assert result.summary.endswith("3 Draft, 1 Published.")
+
+
+def test_check_publication_statuses_lists_every_legacy_id_whose_status_differs(monkeypatch):
+    _publication_status_rows(
+        monkeypatch,
+        [
+            {"id": 1, "status": 1, "publish_date": None, "expiry_date": None},
+            {"id": 2, "status": 2, "publish_date": None, "expiry_date": None},
+            {"id": 3, "status": 7, "publish_date": None, "expiry_date": None},
+            {"id": 4, "status": 2, "publish_date": datetime(2999, 1, 1, tzinfo=UTC), "expiry_date": None},
+            {"id": 5, "status": 2, "publish_date": None, "expiry_date": None},
+        ],
+        [
+            {"id": 1, "status": "Published"},
+            {"id": 2, "status": "Published"},
+            {"id": 3, "status": "Published"},
+            {"id": 4, "status": "Published"},
+            {"id": 99, "status": "Draft"},
+        ],
+    )
+
+    result = check_publication_statuses("legacy", "target", now=PUBLICATION_STATUS_NOW)
+
+    assert result.status == "fail"
+    assert result.summary.startswith("4 legacy blog post(s)")
+    assert [(row["id"], row["reason"]) for row in result.details] == [
+        (1, "target_status_mismatch"),
+        (3, "unsupported_source_status"),
+        (4, "target_status_mismatch"),
+        (5, "missing_target_row"),
+    ]
+    assert result.details[0]["expected"] == "Draft"
+    assert result.details[2]["expected"] == "Draft"
 
 
 def test_check_publication_media_paths_passes_when_paths_are_same_origin(monkeypatch):

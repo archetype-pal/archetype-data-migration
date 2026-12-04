@@ -259,6 +259,8 @@ Importer contract:
 - Map carousel titles to reviewed plain display labels; specifically curate legacy carousel id 5 to 'About Models of Authority' and reject unreviewed HTML or overlong titles instead of truncating them.
 - Rewrite carousel URLs from legacy DigiPal search/page/manuscript/about routes to current frontend routes; translate legacy search view=list to view=table and keep explicit view parameters.
 - Leave obsolete legacy collection carousel links blank until a current collection route is approved.
+- Import legacy draft blog posts (status 1) as Draft and published ones (status 2) as Published; block the phase before any write on any other status instead of publishing it.
+- Import a published blog post as Draft when its publish_date is in the future or its expiry_date has passed at import time, as Mezzanine hid it; it does not publish itself later. The dry run counts such posts and warns.
 - Use blog categories only for publication type flags.
 - Re-key Mezzanine generic blogpost keyword assignments through current tagulous tables.
 - Rewrite legacy /digipal/page/... publication hrefs to /manuscripts/{item_part_id}/images/{image_id}.
@@ -276,6 +278,7 @@ Importer contract:
 
 Validation:
 - Publication counts match the audit.
+- Every publication status matches its legacy blog post status by id, with published posts outside their publish or expiry window as Draft; the audit judges the window when it runs.
 - Sample slugs, statuses, publication dates, and author displays are correct.
 - Publication HTML has no remaining legacy /digipal/page/... hrefs after import.
 - Publication HTML has no remaining safely resolvable legacy /digipal/manuscripts/... hrefs after import.
