@@ -101,7 +101,7 @@ def _read_settings_default_list(path: Path, key: str) -> tuple[str, ...] | None:
     if not path.is_file():
         return None
 
-    pattern = re.compile(rf"{re.escape(key)}=\(list,\s*(\[[^\]]*\])\)")
+    pattern = re.compile(rf"{re.escape(key)}=\(\s*list,\s*(\[[^\]]*\])\s*,?\s*\)")
     match = pattern.search(path.read_text(encoding="utf-8"))
     if not match:
         return None

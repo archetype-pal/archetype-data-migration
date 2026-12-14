@@ -51,6 +51,31 @@ def test_load_backend_contract_falls_back_to_backend_settings_default(monkeypatc
     assert contract.historical_item_type_values == frozenset({"agreement", "settlement"})
 
 
+def test_load_backend_contract_reads_a_settings_default_over_several_lines(monkeypatch, tmp_path):
+    monkeypatch.delenv("HISTORICAL_ITEM_TYPES", raising=False)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "settings.py").write_text(
+        "env = environ.Env(\n"
+        "    HISTORICAL_ITEM_TYPES=(\n"
+        "        list,\n"
+        "        [\n"
+        '            "Agreement",\n'
+        '            "Brieve",\n'
+        '            "Papal letter",\n'
+        "        ],\n"
+        "    ),\n"
+        ")\n",
+        encoding="utf-8",
+    )
+
+    contract = load_backend_contract(tmp_path)
+
+    assert contract.source.endswith("config/settings.py:HISTORICAL_ITEM_TYPES default")
+    assert contract.historical_item_type_labels == ("Agreement", "Brieve", "Papal letter")
+    assert contract.historical_item_type_values == frozenset({"agreement", "brieve", "papal letter"})
+
+
 def test_load_backend_contract_rejects_invalid_explicit_backend_root(monkeypatch, tmp_path):
     monkeypatch.delenv("HISTORICAL_ITEM_TYPES", raising=False)
 
