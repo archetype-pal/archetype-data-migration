@@ -205,7 +205,7 @@ PUBLICATION_LEGACY_SEARCH_URL_REWRITES = {
     "&locus=face&_st_allograph=o&chartype=letter&feature=final+limb+extended%2C+turned+left"
     "&view=grid&result_type=graphs&_xp_allograph=1": (
         "/search/graphs?selected_facets=allograph_exact:m&selected_facets=locus_exact:face"
-        "&selected_facets=character_type_exact:letter"
+        "&selected_facets=character_type_exact:Minuscule+Letter"
         "&selected_facets=component_features_exact:Limb+-+extended+and+turned+to+left"
         "&limit=20&offset=0&view=grid"
     ),
@@ -1043,13 +1043,14 @@ def repository_type(place: Any) -> str | None:
 
 def character_type(
     ontograph_type_name: Any,
+    form_name: Any = None,
     *,
     character_id: int | None = None,
     mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
 ) -> str:
-    """Return the reviewed target Character.type value from legacy ontograph type."""
+    """Return the reviewed target Character.type value from legacy ontograph type and character form."""
 
-    target = mapping.character_type(ontograph_type_name)
+    target = mapping.character_type(ontograph_type_name, form_name)
     context = f" for character id {character_id}" if character_id is not None else ""
     if target is None:
         raise CharacterTypeError(f"Unsupported legacy ontograph type{context}: {ontograph_type_name!r}")
@@ -2118,8 +2119,9 @@ def character_type_profile(
     rows = fetch_rows(
         legacy_conn,
         """
-        SELECT c.id, c.name, ot.name AS ontograph_type_name
+        SELECT c.id, c.name, ot.name AS ontograph_type_name, cf.name AS form_name
         FROM digipal_character c
+        LEFT JOIN digipal_characterform cf ON cf.id = c.form_id
         LEFT JOIN digipal_ontograph o ON o.id = c.ontograph_id
         LEFT JOIN digipal_ontographtype ot ON ot.id = o.ontograph_type_id
         ORDER BY c.id
@@ -2131,13 +2133,16 @@ def character_type_profile(
 
     for row in rows:
         try:
-            target_type = character_type(row["ontograph_type_name"], character_id=int(row["id"]), mapping=mapping)
+            target_type = character_type(
+                row["ontograph_type_name"], row["form_name"], character_id=int(row["id"]), mapping=mapping
+            )
         except CharacterTypeError as exc:
             invalid.append(
                 {
                     "id": row["id"],
                     "name": row["name"],
                     "ontograph_type_name": row["ontograph_type_name"],
+                    "form_name": row["form_name"],
                     "error": str(exc),
                 }
             )
@@ -2149,6 +2154,7 @@ def character_type_profile(
                 "id": row["id"],
                 "name": row["name"],
                 "ontograph_type_name": row["ontograph_type_name"],
+                "form_name": row["form_name"],
                 "target_type": target_type,
             }
         )
@@ -2845,8 +2851,9 @@ def import_symbols(ctx: ImportContext) -> dict[str, int]:
     character_rows = fetch_rows(
         legacy_conn,
         """
-        SELECT c.id, c.name, ot.name AS ontograph_type_name
+        SELECT c.id, c.name, ot.name AS ontograph_type_name, cf.name AS form_name
         FROM digipal_character c
+        LEFT JOIN digipal_characterform cf ON cf.id = c.form_id
         LEFT JOIN digipal_ontograph o ON o.id = c.ontograph_id
         LEFT JOIN digipal_ontographtype ot ON ot.id = o.ontograph_type_id
         ORDER BY c.id
@@ -2863,8 +2870,12 @@ def import_symbols(ctx: ImportContext) -> dict[str, int]:
                 "id": row["id"],
                 "name": text_or_blank(row["name"]),
                 "type": character_type(
-                    row["ontograph_type_name"], character_id=int(row["id"]), mapping=ctx.source_mapping
-                ),
+                    row["ontograph_type_name"],
+                    row["form_name"],
+                    character_id=int(row["id"]),
+                    mapping=ctx.source_mapping,
+                )
+                or None,
             }
             for row in character_rows
         ],

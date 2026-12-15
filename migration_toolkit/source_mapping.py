@@ -13,7 +13,9 @@ run manifest), never in code:
       }
     }
 
-- ``character_types``: legacy ``digipal_ontographtype.name`` -> target ``Character.type``.
+- ``character_types``: legacy ``digipal_ontographtype.name`` -> target ``Character.type``, which
+  should be one of the backend's ``CHARACTER_ITEM_TYPES``. A key can add the legacy
+  ``digipal_characterform.name`` after a colon (``"letter:majuscule"``); it wins over the plain key.
   Replaces the built-in reviewed list; legacy types not listed stay unsupported.
 - ``repository_label_fallbacks``: legacy ``digipal_repository.id`` -> target label used when
   the legacy row has no usable short name. Replaces the built-in fallbacks (``{}`` disables them).
@@ -49,8 +51,16 @@ from typing import Any
 
 SOURCE_MAPPING_ENV = "SOURCE_MAPPING_PATH"
 
+# Targets are the backend's default CHARACTER_ITEM_TYPES. "ligature" has no counterpart there, so it
+# stays unsupported. A letter whose form is neither majuscule nor minuscule is imported without a type.
 BUILTIN_CHARACTER_TYPES: Mapping[str, str] = {
-    value: value for value in ("letter", "abbreviation", "character-sequence", "punctuation", "accent")
+    "letter:majuscule": "Majuscule Letter",
+    "letter:minuscule": "Minuscule Letter",
+    "letter": "",
+    "abbreviation": "Symbol",
+    "character-sequence": "Symbol",
+    "punctuation": "Punctuation",
+    "accent": "Accent",
 }
 BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID: Mapping[int, str] = {
     3: "CAM",
@@ -117,9 +127,11 @@ class SourceMapping:
     path: str | None = None
     sha256: str | None = None
 
-    def character_type(self, legacy_type: Any) -> str | None:
+    def character_type(self, legacy_type: Any, form: Any = None) -> str | None:
+        """The target type, "" for a character imported without one, or None when unsupported."""
         value = "" if legacy_type is None else str(legacy_type).strip()
-        return self.character_types.get(value)
+        qualified = f"{value}:{str(form).strip()}"
+        return self.character_types.get(qualified, self.character_types.get(value))
 
     def report(self) -> dict[str, Any]:
         return {

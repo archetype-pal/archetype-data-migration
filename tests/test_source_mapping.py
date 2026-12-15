@@ -92,10 +92,18 @@ def test_character_type_uses_mapping_values():
         character_type("ligature", character_id=1, mapping=FRENCH)
 
 
+def test_a_character_type_key_can_name_the_form():
+    mapping = parse_source_mapping({"character_types": {"lettre": "Lettre", "lettre:majuscule": "Capitale"}})
+
+    assert mapping.character_type("lettre", "majuscule") == "Capitale"
+    assert mapping.character_type("lettre", "minuscule") == "Lettre"
+    assert mapping.character_type("ligature", "majuscule") is None
+
+
 def test_character_type_profile_uses_mapping(monkeypatch):
     rows = [
-        {"id": 1, "name": "a", "ontograph_type_name": "lettre"},
-        {"id": 2, "name": "?", "ontograph_type_name": "iconographie"},
+        {"id": 1, "name": "a", "ontograph_type_name": "lettre", "form_name": "minuscule"},
+        {"id": 2, "name": "?", "ontograph_type_name": "iconographie", "form_name": "n/a"},
     ]
     monkeypatch.setattr("migration_toolkit.importer.fetch_rows", lambda *_args, **_kwargs: rows)
 
