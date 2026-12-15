@@ -148,7 +148,7 @@ Import stable shared vocabularies before dependent manuscript rows.
 Importer contract:
 - Preserve ids where the audit says ids are preserved.
 - Keep target-only date seed rows documented and do not overwrite them.
-- Keep the years each legacy date stored; read years from its label only when none are stored.
+- Keep the years each legacy date stored; read years from its label when none are stored, or only a placeholder (0 to 0, or -5000 or 5000 for an open end).
 - Merge places that share a name, ignoring case, into the first one and list them in source_profile.place_list.
 - Block the import when two place names are the same, ignoring case, in their first 150 characters but differ after them, because names are cut to 150 characters; list them in source_profile.place_list.
 - Apply repository label/type/place transformations explicitly.

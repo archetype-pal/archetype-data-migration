@@ -66,7 +66,7 @@ The current target is clearly a selective migration, not a full clone:
 
 | Legacy entity | Current entity | Migration status |
 | --- | --- | --- |
-| `digipal_date` | `common_date` | Id-preserved, with target-only seed dates `1` to `16`. Keeps the years legacy stored; the label is read only when none are stored. The dates phase adds dates read from free text after the legacy ids. |
+| `digipal_date` | `common_date` | Id-preserved, with target-only seed dates `1` to `16`. Keeps the years legacy stored; the label is read when none, or only a placeholder, are stored. The dates phase adds dates read from free text after the legacy ids. |
 | `digipal_place` | `common_place` | Id-preserved names. A place with the same name as an earlier one, ignoring case, is merged into it and listed in `source_profile.place_list`. Names are cut to 150 characters, so two names that are the same, ignoring case, in their first 150 characters but differ after them block the import. Types, regions, counties and coordinates are not imported. |
 | none | `common_editevent` | Target-only append-only edit log; do not import from legacy. |
 | `digipal_format` | `manuscripts_itemformat` | Direct/id-preserved. |
@@ -84,7 +84,7 @@ The current target is clearly a selective migration, not a full clone:
 | `digipal_image` | `manuscripts_itemimage` | Id-preserved; image path/IIIF fields transformed. |
 | Non-empty `digipal_text_textcontentxml` | `manuscripts_imagetext` | Content-preserved; ids not preserved. Empty XML rows are excluded. Current review fields are target-side additions. Backend migration `0024_remove_imagetext_content_dpt_legacy` removed the temporary retention column. |
 | none | `manuscripts_statustransition` | Target-only image-text review workflow log; do not import from legacy. |
-| `digipal_scribe` | `scribes_scribe` | Id-preserved; target has synthetic `-1`. `scriptorium_id` is the place with the legacy scriptorium's name; a scriptorium with no such place is added to the place list. | The dates phase sets `period_id` from the legacy free text date; undated or unreadable text goes to the dating notes.
+| `digipal_scribe` | `scribes_scribe` | Id-preserved; target has synthetic `-1`. `scriptorium_id` is the place with the legacy scriptorium's name; a scriptorium with no such place is added to the place list. The dates phase sets `period_id` from the legacy free text date; undated or unreadable text goes to the dating notes. |
 | `digipal_script` | `scribes_script` | Direct/id-preserved; currently zero rows. |
 | `digipal_hand` | `scribes_hand` | Id-preserved; legacy labels collapse into the target name. Display notes, internal notes and comments become one `scribes_handdescription` row with no source. `place_id` is the legacy assigned place, through the merged place ids. `display_order` is the hand's position in its item part, by legacy `num`, then name ignoring case, then id. |
 | `digipal_dateevidence` hand rows plus `digipal_reference` | `scribes_handprobabledate` | Dates phase, fill only. The hand date stays as copied; evidence dates other than it become probable dates, and every row's date, sources and evidence go into the hand's dating notes. |
