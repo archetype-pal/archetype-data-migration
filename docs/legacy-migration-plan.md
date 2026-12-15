@@ -153,7 +153,7 @@ articles.
 
 Approved old relative/current-project about/category/event/search URLs are also
 rewritten during import, including `/about/project-team/` to
-`/about/about-models-of-authority`, old blog category listings to current
+`/about/about-the-project`, old blog category listings to current
 publication listings, the known Models of Authority event pages to their
 migrated news records, and verified old search URLs to current `/search/...`
 routes. Absolute DigiPal and Exon Domesday publication links are preserved
@@ -219,7 +219,7 @@ parameter. Legacy `view=list` becomes current `view=table`; `view=grid` is
 preserved. Rewrite legacy `/digipal/page/{image_id}` and safe
 `/digipal/manuscripts/{item_part_id}/texts/view` carousel links through the same
 verified target image/item-part maps used for publication HTML. Rewrite the old
-`/about/` placeholder to `/about/about-models-of-authority`. Leave obsolete
+`/about/` placeholder to `/about/about-the-project`. Leave obsolete
 legacy collection carousel links blank until a current collection route is
 approved.
 

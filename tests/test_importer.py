@@ -1079,7 +1079,7 @@ def test_carousel_url_rewrites_legacy_text_view_route():
 
 
 def test_carousel_url_rewrites_about_and_blanks_legacy_collection_route():
-    assert carousel_url("/about/") == "/about/about-models-of-authority"
+    assert carousel_url("/about/") == "/about/about-the-project"
     assert carousel_url("/digipal/collection/shared/1/?collection=%7B%7D") == ""
 
 
@@ -1325,7 +1325,7 @@ def test_rewrite_legacy_publication_links_maps_current_project_about_event_and_m
     )
 
     assert html == (
-        '<a href="/about/about-models-of-authority">team</a>'
+        '<a href="/about/about-the-project">team</a>'
         '<a href="/publications/news/models-of-authority-public-conference">conference</a>'
         '<a href="/publications/news/'
         'software-behind-models-of-authority-website-wins-inaugural-maa-digital-humanities-prize">DigiPal</a>'
