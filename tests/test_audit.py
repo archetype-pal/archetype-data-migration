@@ -1481,3 +1481,20 @@ def test_audit_mapping_allows_new_target_ids_above_the_legacy_ids_only_when_aske
     assert audit_mapping(legacy, target, mapping).status == "warn"
     assert audit_mapping(legacy, target, replace(mapping, allow_new_target_ids=False)).status == "fail"
     assert audit_mapping(legacy, {1, 2, 3, 158}, mapping).status == "fail"
+
+
+def test_texts_and_their_item_part_links_are_audited_by_id_and_a_mismatch_only_warns(monkeypatch):
+    mappings = {mapping.key: mapping for mapping in ENTITY_MAPPINGS}
+
+    assert (mappings["texts"].legacy_table, mappings["texts"].target_table) == ("digipal_text", "manuscripts_text")
+    assert (mappings["text_item_parts"].legacy_table, mappings["text_item_parts"].target_table) == (
+        "digipal_textitempart",
+        "manuscripts_textitempart",
+    )
+    assert "dating notes" in mappings["texts"].notes
+    legacy, target = _audit_ids(monkeypatch, {1, 2, 3}, {1, 3, 4})
+    for key in ("texts", "text_item_parts"):
+        result = audit_mapping(legacy, target, mappings[key])
+        assert result.status == "warn"
+        assert (result.id_comparison.missing_sample, result.id_comparison.extra_sample) == ([2], [4])
+        assert audit_mapping({1, 2, 3}, {1, 2, 3}, mappings[key]).status == "ok"
