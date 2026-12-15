@@ -87,7 +87,7 @@ The current target is clearly a selective migration, not a full clone:
 | `digipal_script` | `scribes_script` | Direct/id-preserved; currently zero rows. |
 | `digipal_hand` | `scribes_hand` | Id-preserved; legacy labels collapse into the target name. Display notes, internal notes and comments become one `scribes_handdescription` row with no source. `place_id` is the legacy assigned place, through the merged place ids. `display_order` is the hand's position in its item part, by legacy `num`, then name ignoring case, then id. |
 | `digipal_hand_images` | `scribes_hand_item_part_images` | Direct/id-preserved. |
-| `digipal_character` | `symbols_structure_character` | Id-preserved; `type` comes from `digipal_character.ontograph_id → digipal_ontograph.ontograph_type_id → digipal_ontographtype.name`, not from character form or ontograph name. |
+| `digipal_character` | `symbols_structure_character` | Id-preserved; `type` comes from `digipal_character.ontograph_id → digipal_ontograph.ontograph_type_id → digipal_ontographtype.name`, mapped to a backend character type; `digipal_character.form_id` only decides whether a letter is majuscule or minuscule. |
 | `digipal_allograph` | `symbols_structure_allograph` | Id-preserved. Synthetic placeholders require an explicit source policy. |
 | `digipal_component` | `symbols_structure_component` | Direct/id-preserved. |
 | `digipal_feature` | `symbols_structure_feature` | Direct/id-preserved. |

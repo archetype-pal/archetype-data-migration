@@ -131,14 +131,23 @@ def test_current_content_decision_tables_are_required_but_not_imported():
 
 
 @pytest.mark.parametrize(
-    "source",
-    ("letter", "abbreviation", "character-sequence", "punctuation", "accent"),
+    ("source", "form", "expected"),
+    (
+        ("letter", "majuscule", "Majuscule Letter"),
+        ("letter", "minuscule", "Minuscule Letter"),
+        ("letter", "n/a", ""),
+        ("abbreviation", "n/a", "Symbol"),
+        ("abbreviation", "minuscule", "Symbol"),
+        ("character-sequence", "majuscule", "Symbol"),
+        ("punctuation", "n/a", "Punctuation"),
+        ("accent", "n/a", "Accent"),
+    ),
 )
-def test_character_type_maps_reviewed_ontograph_type_values(source):
-    assert character_type(source, character_id=1) == source
+def test_character_type_maps_reviewed_ontograph_types_to_backend_labels(source, form, expected):
+    assert character_type(source, form, character_id=1) == expected
 
 
-@pytest.mark.parametrize("source", ("", None, "majuscule", "minuscule", "n/a", "unknown"))
+@pytest.mark.parametrize("source", ("", None, "ligature", "majuscule", "minuscule", "n/a", "unknown"))
 def test_character_type_rejects_non_reviewed_values(source):
     with pytest.raises(CharacterTypeError):
         character_type(source, character_id=1)
@@ -970,10 +979,10 @@ def test_assign_hand_display_orders_breaks_name_ties_ignoring_case():
 
 def test_character_type_profile_records_reviewed_types_and_invalid_rows(monkeypatch):
     rows = [
-        {"id": 1, "name": "a", "ontograph_type_name": "letter"},
-        {"id": 2, "name": "7", "ontograph_type_name": "abbreviation"},
-        {"id": 3, "name": ".", "ontograph_type_name": "punctuation"},
-        {"id": 4, "name": "bad", "ontograph_type_name": "majuscule"},
+        {"id": 1, "name": "a", "ontograph_type_name": "letter", "form_name": "minuscule"},
+        {"id": 2, "name": "7", "ontograph_type_name": "abbreviation", "form_name": "n/a"},
+        {"id": 3, "name": ".", "ontograph_type_name": "punctuation", "form_name": "n/a"},
+        {"id": 4, "name": "&", "ontograph_type_name": "ligature", "form_name": "n/a"},
     ]
     monkeypatch.setattr("migration_toolkit.importer.fetch_rows", lambda *_args, **_kwargs: rows)
 
@@ -982,8 +991,8 @@ def test_character_type_profile_records_reviewed_types_and_invalid_rows(monkeypa
     assert profile["row_count"] == 4
     assert profile["valid_count"] == 3
     assert profile["invalid_count"] == 1
-    assert profile["distribution"] == {"abbreviation": 1, "letter": 1, "punctuation": 1}
-    assert profile["types"][0]["target_type"] == "letter"
+    assert profile["distribution"] == {"Minuscule Letter": 1, "Punctuation": 1, "Symbol": 1}
+    assert profile["types"][0]["target_type"] == "Minuscule Letter"
     assert profile["invalid"][0]["id"] == 4
 
 
