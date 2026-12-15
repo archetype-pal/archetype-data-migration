@@ -141,7 +141,19 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "09_image_text",
+      "key": "09_hand_descriptions",
+      "notes": "",
+      "rollback_reference": "",
+      "rows_imported": {},
+      "started_at": "",
+      "status": "pending",
+      "title": "Hand Descriptions And Notes",
+      "validation_evidence": []
+    },
+    {
+      "accepted_warnings": [],
+      "finished_at": "",
+      "key": "10_image_text",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -153,7 +165,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "10_annotations",
+      "key": "11_annotations",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -165,7 +177,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "11_publications",
+      "key": "12_publications",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -177,7 +189,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "12_pages",
+      "key": "13_pages",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -189,7 +201,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "13_target_only",
+      "key": "14_target_only",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -201,7 +213,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "14_final_validation",
+      "key": "15_final_validation",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},
@@ -213,7 +225,7 @@
     {
       "accepted_warnings": [],
       "finished_at": "",
-      "key": "15_cutover",
+      "key": "16_cutover",
       "notes": "",
       "rollback_reference": "",
       "rows_imported": {},

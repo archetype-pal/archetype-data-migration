@@ -57,6 +57,14 @@ from migration_toolkit.dates import (
     plan_dates,
     ref_label,
 )
+from migration_toolkit.hand_descriptions import (
+    HandDescriptionsPlan,
+    HandDescriptionWrites,
+    TargetHandDescription,
+    TargetHandDescriptions,
+    plan_hand_description_writes,
+    plan_hand_descriptions,
+)
 from migration_toolkit.pages import (
     LEGACY_STATUS_DRAFT,
     LEGACY_STATUS_PUBLISHED,
@@ -269,6 +277,7 @@ PHASE_ORDER: tuple[str, ...] = (
     "scribes_hands",
     "dates",
     "texts",
+    "hand_descriptions",
     "image_text",
     "annotations",
     "publications",
@@ -309,6 +318,7 @@ REQUIRED_LEGACY_TABLES: set[str] = {
     "digipal_graphcomponent_features",
     "digipal_hand",
     "digipal_hand_images",
+    "digipal_handdescription",
     "digipal_hair",
     "digipal_historicalitem",
     "digipal_historicalitemdate",
@@ -473,11 +483,11 @@ PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
         "scribes_scribe",
         "scribes_script",
         "scribes_hand",
-        "scribes_handdescription",
         "scribes_hand_item_part_images",
     ),
     "dates": (),
     "texts": (),
+    "hand_descriptions": (),
     "image_text": ("manuscripts_imagetext",),
     "annotations": (
         "annotations_graph",
@@ -549,15 +559,18 @@ SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
         "scribes_scribe": "SELECT count(*) + 1 FROM digipal_scribe",
         "scribes_script": "SELECT count(*) FROM digipal_script",
         "scribes_hand": "SELECT count(*) FROM digipal_hand",
-        "scribes_handdescription": (
-            "SELECT count(*) FROM digipal_hand WHERE concat_ws('', display_note, internal_note, comments) ~ '\\S'"
-        ),
         "scribes_hand_item_part_images": "SELECT count(*) FROM digipal_hand_images",
     },
     "dates": {},
     "texts": {
         "manuscripts_text": "SELECT count(*) FROM digipal_text",
         "manuscripts_textitempart": "SELECT count(*) FROM digipal_textitempart",
+    },
+    "hand_descriptions": {
+        "scribes_handdescription": "SELECT count(*) FROM digipal_handdescription",
+        "scribes_hand": (
+            "SELECT count(*) FROM digipal_hand WHERE concat_ws('', display_note, internal_note, comments) ~ '\\S'"
+        ),
     },
     "image_text": {
         "manuscripts_imagetext": (
@@ -638,6 +651,10 @@ SITE_FEATURES_SECTION_ORDER_KEY = "site_features.sectionOrder"
 PAGES_SCHEMA_MISSING_MESSAGE = (
     "The target has no menu headings (pages_menuheading / pages_page.menu_heading_id); the pages phase needs the "
     "backend from archetype-pal/frontend#146. Migrate the target with that backend, or leave out --phase pages."
+)
+HAND_INTERNAL_NOTE_MISSING_MESSAGE = (
+    "The target has no scribes_hand.internal_note; the hand_descriptions phase needs the backend from "
+    "archetype-pal/backend#323. Migrate the target with that backend, or leave out --phase hand_descriptions."
 )
 
 
@@ -724,6 +741,7 @@ class ImportContext:
         self.phase_warnings: list[str] = []
         self.dates_plan: DatesPlan | None = None
         self.texts_plan: TextsPlan | None = None
+        self.hand_descriptions_plan: HandDescriptionsPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -3422,22 +3440,13 @@ def import_scribes_hands(ctx: ImportContext) -> dict[str, int]:
           ) AS assigned_place_id,
           label,
           display_label,
-          internal_note,
-          display_note,
-          comments,
           num
         FROM digipal_hand
         ORDER BY id
         """,
     )
     hands = []
-    hand_descriptions = []
     for row in hand_rows:
-        description_parts = [
-            str(value).strip()
-            for value in (row["display_note"], row["internal_note"], row["comments"])
-            if value is not None and str(value).strip()
-        ]
         hands.append(
             {
                 "id": row["id"],
@@ -3450,8 +3459,6 @@ def import_scribes_hands(ctx: ImportContext) -> dict[str, int]:
                 "place_id": row["assigned_place_id"],
             }
         )
-        if description_parts:
-            hand_descriptions.append({"hand_id": row["id"], "content": "\n\n".join(description_parts)})
     assign_hand_display_orders(hands)
     rows_imported["scribes_hand"] = insert_rows(
         target_conn,
@@ -3466,15 +3473,6 @@ def import_scribes_hands(ctx: ImportContext) -> dict[str, int]:
         """,
         hands,
     )
-    rows_imported["scribes_handdescription"] = insert_rows(
-        target_conn,
-        """
-        INSERT INTO scribes_handdescription (hand_id, content)
-        VALUES (%(hand_id)s, %(content)s)
-        """,
-        hand_descriptions,
-    )
-
     hand_image_rows = fetch_rows(
         legacy_conn,
         """
@@ -3804,6 +3802,97 @@ def import_texts(ctx: ImportContext) -> dict[str, int]:
     counts = apply_text_writes(ctx.target_conn, writes)
     ctx.phase_warnings.extend(
         TEXTS_SKIPPED_WARNINGS[reason].format(count=count) for reason, count in writes.skipped.items() if count
+    )
+    return counts
+
+
+HAND_DESCRIPTIONS_SKIPPED_WARNINGS = {
+    "old descriptions": (
+        "Hand descriptions phase kept {count} old hand descriptions that hold the hand notes, because the hand's "
+        "internal note already has other text."
+    ),
+    "descriptions": "Hand descriptions phase skipped {count} descriptions whose id another description already uses.",
+    "hands": "Hand descriptions phase skipped {count} descriptions whose hand is not in the target database.",
+    "sources": "Hand descriptions phase skipped {count} descriptions whose source is not in the target database.",
+    "notes": "Hand descriptions phase skipped {count} hand notes whose hand is not in the target database.",
+}
+
+
+def legacy_hand_descriptions_plan(legacy_conn: Connection[Any]) -> HandDescriptionsPlan:
+    return plan_hand_descriptions(
+        fetch_rows(
+            legacy_conn,
+            "SELECT id, hand_id, source_id, label, description FROM digipal_handdescription ORDER BY id",
+        ),
+        fetch_rows(legacy_conn, "SELECT id, display_note, internal_note, comments FROM digipal_hand ORDER BY id"),
+    )
+
+
+def target_hand_descriptions_state(conn: Connection[Any]) -> TargetHandDescriptions:
+    return TargetHandDescriptions(
+        internal_notes={
+            int(row["id"]): text_or_blank(row["internal_note"])
+            for row in fetch_rows(conn, "SELECT id, internal_note FROM scribes_hand")
+        },
+        sources={int(row["id"]) for row in fetch_rows(conn, "SELECT id FROM manuscripts_bibliographicsource")},
+        descriptions={
+            int(row["id"]): TargetHandDescription(int(row["hand_id"]), row["source_id"], text_or_blank(row["content"]))
+            for row in fetch_rows(conn, "SELECT id, hand_id, source_id, content FROM scribes_handdescription")
+        },
+    )
+
+
+def apply_hand_description_writes(conn: Connection[Any], writes: HandDescriptionWrites) -> dict[str, int]:
+    statements = (
+        ("DELETE FROM scribes_handdescription WHERE id = %s", [(description_id,) for description_id in writes.removed]),
+        (
+            "INSERT INTO scribes_handdescription (id, hand_id, source_id, content) VALUES (%s, %s, %s, %s)",
+            writes.new_descriptions,
+        ),
+        (
+            "UPDATE scribes_hand SET internal_note = %s WHERE id = %s AND internal_note = ''",
+            [(note, hand_id) for hand_id, note in writes.internal_notes.items()],
+        ),
+    )
+    with conn.cursor() as cursor:
+        for query, params in statements:
+            if params:
+                cursor.executemany(query, params)
+    reset_sequences(conn, ("scribes_handdescription",))
+    return {"scribes_handdescription": len(writes.new_descriptions), "scribes_hand": len(writes.internal_notes)}
+
+
+def hand_descriptions_plan_warnings(plan: HandDescriptionsPlan) -> list[str]:
+    if not plan.unknown_markup:
+        return []
+    shown = "; ".join(f"{name} ({count})" for name, count in sorted(plan.unknown_markup.items())[:10])
+    return [
+        f"Hand descriptions phase found {sum(plan.unknown_markup.values())} v2 markup elements without a conversion "
+        f"rule; their text is kept and their tags are dropped: {shown}"
+    ]
+
+
+def import_hand_descriptions(ctx: ImportContext) -> dict[str, int]:
+    plan = ctx.hand_descriptions_plan or legacy_hand_descriptions_plan(ctx.legacy_conn)
+    writes = plan_hand_description_writes(plan, target_hand_descriptions_state(ctx.target_conn))
+    counts = apply_hand_description_writes(ctx.target_conn, writes)
+    if writes.removed:
+        ctx.phase_warnings.append(
+            f"Hand descriptions phase removed {len(writes.removed)} old hand descriptions that held the hand notes; "
+            "those notes are now in the hand's internal note."
+        )
+    if writes.unmatched:
+        shown = ", ".join(str(description_id) for description_id in writes.unmatched[:20])
+        shown += ", ..." if len(writes.unmatched) > 20 else ""
+        ctx.phase_warnings.append(
+            f"Hand descriptions phase left {len(writes.unmatched)} hand descriptions with no source on hands that have "
+            "v2 notes, because they do not match what the old importer wrote; they may still hold the notes, so "
+            f"check them by hand: {shown}"
+        )
+    ctx.phase_warnings.extend(
+        HAND_DESCRIPTIONS_SKIPPED_WARNINGS[reason].format(count=count)
+        for reason, count in writes.skipped.items()
+        if count
     )
     return counts
 
@@ -4213,6 +4302,20 @@ def import_publications(ctx: ImportContext) -> dict[str, int]:
     return rows_imported
 
 
+def target_supports_hand_internal_note(conn: Connection[Any]) -> bool:
+    return bool(
+        scalar(
+            conn,
+            """
+            SELECT EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public' AND table_name = 'scribes_hand' AND column_name = 'internal_note'
+            )
+            """,
+        )
+    )
+
+
 def publication_tag_writes(legacy_conn: Connection[Any], target_conn: Connection[Any]) -> PublicationTagWrites:
     return plan_publication_tag_writes(
         legacy_tags=fetch_rows(
@@ -4470,6 +4573,7 @@ PHASE_IMPORTERS = {
     "scribes_hands": import_scribes_hands,
     "dates": import_dates,
     "texts": import_texts,
+    "hand_descriptions": import_hand_descriptions,
     "image_text": import_image_text,
     "annotations": import_annotations,
     "publications": import_publications,
@@ -4654,6 +4758,8 @@ def run_import(options: ImportOptions) -> ImportReport:
                 pages_plan = legacy_pages_plan(legacy_conn, target_conn, pages_config)
             else:
                 execute_blockers.append(PAGES_SCHEMA_MISSING_MESSAGE)
+        if "hand_descriptions" in phases and not target_supports_hand_internal_note(target_conn):
+            execute_blockers.append(HAND_INTERNAL_NOTE_MISSING_MESSAGE)
         if options.execute and execute_blockers:
             formatted = "\n- ".join(execute_blockers)
             raise LegacyMigrationImportError(
@@ -4664,6 +4770,7 @@ def run_import(options: ImportOptions) -> ImportReport:
 
         dates_plan = legacy_dates_plan(legacy_conn) if "dates" in phases else None
         texts_plan = legacy_texts_plan(legacy_conn) if "texts" in phases else None
+        hand_descriptions_plan = legacy_hand_descriptions_plan(legacy_conn) if "hand_descriptions" in phases else None
 
         before_counts = target_domain_counts(target_conn)
         if options.execute:
@@ -4680,6 +4787,7 @@ def run_import(options: ImportOptions) -> ImportReport:
         )
         context.dates_plan = dates_plan
         context.texts_plan = texts_plan
+        context.hand_descriptions_plan = hand_descriptions_plan
         phase_results: list[PhaseResult] = []
 
         for phase in phases:
@@ -4702,6 +4810,8 @@ def run_import(options: ImportOptions) -> ImportReport:
                 warnings.extend(dates_plan_warnings(dates_plan))
             if phase == "texts" and texts_plan is not None:
                 warnings.extend(texts_plan_warnings(texts_plan))
+            if phase == "hand_descriptions" and hand_descriptions_plan is not None:
+                warnings.extend(hand_descriptions_plan_warnings(hand_descriptions_plan))
             if phase == "pages":
                 if pages_plan is None:
                     warnings.append(PAGES_SCHEMA_MISSING_MESSAGE)

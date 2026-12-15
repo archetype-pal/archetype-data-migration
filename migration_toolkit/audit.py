@@ -698,10 +698,28 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         category="scribes",
         strategy="id-preserved transformed fields",
         notes=(
-            "Legacy labels collapse into the target name; display notes, internal notes and comments become one "
-            "hand description; the assigned place becomes the hand's place. The dates phase fills the dating notes "
-            "from the hand's date evidence."
+            "Legacy labels collapse into the target name; display notes, internal notes and comments become the "
+            "hand's staff only internal note, each with its prefix; the assigned place becomes the hand's place. The "
+            "dates phase fills the dating notes from the hand's date evidence."
         ),
+    ),
+    EntityMapping(
+        key="hand_descriptions",
+        title="Hand descriptions",
+        legacy_table="digipal_handdescription",
+        target_table="scribes_handdescription",
+        category="scribes",
+        strategy="id-preserved transformed content",
+        notes=(
+            "Legacy hand descriptions keep their ids, hands and sources; v2 markup becomes plain HTML and a legacy "
+            "label goes on top of the content. Hand notes never become descriptions. The id comparison warns, and "
+            "lists up to 10 ids, when a legacy description the phase skipped is missing from the target or the "
+            "target has a description that v2 does not, such as a kept old note row or one that staff added. A "
+            "description skipped because another row already holds its id passes and shows only in the phase warning."
+        ),
+        strict_ids=False,
+        legacy_ids_sql="SELECT id FROM digipal_handdescription ORDER BY id",
+        target_ids_sql="SELECT id FROM scribes_handdescription ORDER BY id",
     ),
     EntityMapping(
         key="hand_probable_dates",

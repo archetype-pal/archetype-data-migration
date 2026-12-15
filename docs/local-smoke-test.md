@@ -141,6 +141,7 @@ Expected result:
 - `scribes_hands`: `ok`
 - `dates`: `warn` when legacy date labels are undated or have no readable years; the warning lists them
 - `texts`: `warn` when text or copy dates are undated or have no readable years; the warning lists them
+- `hand_descriptions`: `warn` when a description holds v2 markup without a conversion rule; the warning lists it
 - `image_text`: `ok`
 - `annotations`: `ok`
 - `publications`: `ok`

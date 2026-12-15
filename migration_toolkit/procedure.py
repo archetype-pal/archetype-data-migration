@@ -340,7 +340,6 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
             "scribes_scribe",
             "scribes_script",
             "scribes_hand",
-            "scribes_handdescription",
             "scribes_hand_item_part_images",
         ),
         importer_contract=(
@@ -429,7 +428,32 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Delete the text links, then the texts, or restore the target backup.",
     ),
     MigrationPhase(
-        key="09_image_text",
+        key="09_hand_descriptions",
+        title="Hand Descriptions And Notes",
+        objective="Import sourced hand descriptions and keep hand notes staff only, after hands and sources exist.",
+        source_tables=("digipal_handdescription", "digipal_hand", "digipal_source"),
+        target_tables=("scribes_handdescription", "scribes_hand"),
+        importer_contract=(
+            "Preserve ids, hands, and sources for hand descriptions.",
+            "Convert v2 data-dpt markup to plain HTML: characters bold italic, foreign words and titles italic, "
+            "superscripts and small caps kept, inline notes as numbered endnotes, and v2 hand and manuscript "
+            "references as links to /hands/<id> and /manuscripts/<id>.",
+            "Put a legacy description label on top of its content.",
+            "Write display notes, internal notes, and comments only to the hand's staff only internal_note, each "
+            "with its prefix, never to public descriptions.",
+            "Fill only: add missing descriptions by id and write empty internal notes, so a second run writes "
+            "nothing; on a database imported before, first delete the old joined note rows.",
+            "Report rows that cannot be placed and markup without a conversion rule.",
+        ),
+        validation=(
+            "Audit mapping for hand descriptions matches legacy ids.",
+            "Sampled public hand pages show the sourced descriptions and none of the hand notes.",
+            "After a reindex, hand search no longer finds hand note text.",
+        ),
+        rollback="Delete the phase's hand description rows and clear hand internal notes, or restore target backup.",
+    ),
+    MigrationPhase(
+        key="10_image_text",
         title="Image Text",
         objective="Import non-empty transcription/translation XML as target image text rows.",
         source_tables=("digipal_text_textcontentxml",),
@@ -447,7 +471,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Delete image text rows imported by the phase or restore target backup.",
     ),
     MigrationPhase(
-        key="10_annotations",
+        key="11_annotations",
         title="Annotations And Graph Details",
         objective="Import image/text/editorial annotations and graph through tables after symbols, hands, and images.",
         source_tables=(
@@ -477,7 +501,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Delete graph through rows first, then graph rows for the phase, or restore target backup.",
     ),
     MigrationPhase(
-        key="11_publications",
+        key="12_publications",
         title="Publications And Carousel",
         objective="Import public CMS records represented in the current application.",
         source_tables=(
@@ -558,7 +582,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Delete publication keyword links, publications, and carousel rows for the phase or restore backup.",
     ),
     MigrationPhase(
-        key="12_pages",
+        key="13_pages",
         title="Pages And Menu Headings",
         objective="Map the legacy Mezzanine page tree onto current menu headings, pages, and menu-bar order.",
         source_tables=("pages_page", "pages_richtextpage"),
@@ -593,7 +617,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         "restore the target backup.",
     ),
     MigrationPhase(
-        key="13_target_only",
+        key="14_target_only",
         title="Target-Only Current Data",
         objective="Handle current-only tables without inventing unsupported legacy source mappings.",
         source_tables=("current-system sources only",),
@@ -626,7 +650,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Delete current-only rows created during the phase or restore target backup.",
     ),
     MigrationPhase(
-        key="14_final_validation",
+        key="15_final_validation",
         title="Final Validation",
         objective="Prove the imported target is internally consistent and application-ready.",
         source_tables=("all mapped legacy tables",),
@@ -646,7 +670,7 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
         rollback="Restore target backup if validation fails after import phases have committed.",
     ),
     MigrationPhase(
-        key="15_cutover",
+        key="16_cutover",
         title="Deployment Cutover",
         objective="Promote the validated target database as a deliberate deployment operation.",
         source_tables=("validated target database",),
