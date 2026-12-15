@@ -434,6 +434,9 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
             "such posts and warns.",
             "Use blog categories only for publication type flags.",
             "Re-key Mezzanine generic blogpost keyword assignments through current tagulous tables.",
+            "On a target imported before its keywords came from v2 tags, run the publication_tags phase on its own: "
+            "it removes keywords that only repeat a post's blog category and adds the v2 tags to posts left without "
+            "any. It lists posts with other keywords instead of changing them, and a second run writes nothing.",
             "Rewrite legacy /digipal/page/... publication hrefs to /manuscripts/{item_part_id}/images/{image_id}.",
             "Map legacy graph query values through digipal_annotation.graph_id to annotations_graph.id.",
             "Rewrite safe legacy /digipal/manuscripts/... hrefs to current manuscript and image text routes.",

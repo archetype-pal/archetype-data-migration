@@ -55,6 +55,7 @@ from migration_toolkit.pages import (
     merge_nav_order,
     plan_pages,
 )
+from migration_toolkit.publication_tags import plan_publication_tag_writes
 from migration_toolkit.source_mapping import (
     BUILTIN_CHARACTER_TYPES,
     BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID,
@@ -246,6 +247,7 @@ PHASE_ORDER: tuple[str, ...] = (
     "image_text",
     "annotations",
     "publications",
+    "publication_tags",
     "pages",
     "target_only",
 )
@@ -398,6 +400,8 @@ SEQUENCE_TABLES: tuple[str, ...] = TARGET_DOMAIN_TABLES + (
     "annotations_graphcomponent_features",
 )
 
+PUBLICATION_TAG_TABLES = ("publications_tagulous_publication_keywords", "publications_publication_keywords")
+
 PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
     "core_vocabularies": (
         "common_date",
@@ -447,11 +451,22 @@ PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
         "publications_publication_keywords",
         "publications_carouselitem",
     ),
+    # Fills in posts imported before, so it never requires empty tables.
+    "publication_tags": (),
     # pages_page holds rows the backend seeds, so this phase never requires an
     # empty table: it inserts by slug and skips slugs the target already has.
     "pages": (),
     "target_only": (),
 }
+
+PUBLICATION_TAG_LINK_COUNT_SQL = (
+    "SELECT count(*) "
+    "FROM generic_assignedkeyword ak "
+    "JOIN django_content_type ct ON ct.id = ak.content_type_id "
+    "JOIN generic_keyword k ON k.id = ak.keyword_id "
+    "JOIN blog_blogpost b ON b.id = ak.object_pk "
+    "WHERE ct.app_label = 'blog' AND ct.model = 'blogpost'"
+)
 
 SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
     "core_vocabularies": {
@@ -543,15 +558,11 @@ SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
             ") x"
         ),
         "publications_publication": "SELECT count(*) FROM blog_blogpost",
-        "publications_publication_keywords": (
-            "SELECT count(*) "
-            "FROM generic_assignedkeyword ak "
-            "JOIN django_content_type ct ON ct.id = ak.content_type_id "
-            "JOIN generic_keyword k ON k.id = ak.keyword_id "
-            "JOIN blog_blogpost b ON b.id = ak.object_pk "
-            "WHERE ct.app_label = 'blog' AND ct.model = 'blogpost'"
-        ),
+        "publications_publication_keywords": PUBLICATION_TAG_LINK_COUNT_SQL,
         "publications_carouselitem": "SELECT count(*) FROM digipal_carouselitem",
+    },
+    "publication_tags": {
+        "publications_publication_keywords": PUBLICATION_TAG_LINK_COUNT_SQL,
     },
     "pages": {
         "pages_page": "SELECT count(*) FROM pages_page",
@@ -3831,6 +3842,105 @@ def import_publications(ctx: ImportContext) -> dict[str, int]:
     return rows_imported
 
 
+def import_publication_tags(ctx: ImportContext) -> dict[str, int]:
+    target_conn = ctx.target_conn
+    writes = plan_publication_tag_writes(
+        legacy_tags=fetch_rows(
+            ctx.legacy_conn,
+            """
+            SELECT ak.object_pk AS publication_id, b.slug AS publication_slug, k.title AS name, k.slug
+            FROM generic_assignedkeyword ak
+            JOIN django_content_type ct ON ct.id = ak.content_type_id
+            JOIN generic_keyword k ON k.id = ak.keyword_id
+            JOIN blog_blogpost b ON b.id = ak.object_pk
+            WHERE ct.app_label = 'blog' AND ct.model = 'blogpost'
+            ORDER BY ak.id
+            """,
+        ),
+        legacy_categories=fetch_rows(
+            ctx.legacy_conn,
+            """
+            SELECT bc.blogpost_id AS publication_id, b.slug AS publication_slug, c.slug
+            FROM blog_blogpost_categories bc
+            JOIN blog_blogcategory c ON c.id = bc.blogcategory_id
+            JOIN blog_blogpost b ON b.id = bc.blogpost_id
+            """,
+        ),
+        publication_slugs={
+            row["id"]: row["slug"] for row in fetch_rows(target_conn, "SELECT id, slug FROM publications_publication")
+        },
+        target_tags=fetch_rows(target_conn, "SELECT name, slug FROM publications_tagulous_publication_keywords"),
+        target_links=fetch_rows(
+            target_conn,
+            """
+            SELECT pk.id, pk.publication_id, t.slug
+            FROM publications_publication_keywords pk
+            JOIN publications_tagulous_publication_keywords t ON t.id = pk.tagulous_publication_keywords_id
+            ORDER BY pk.id
+            """,
+        ),
+    )
+    # A database restored or imported by hand can have sequences behind its ids.
+    reset_sequences(target_conn, PUBLICATION_TAG_TABLES)
+    with target_conn.cursor() as cursor:
+        cursor.execute("DELETE FROM publications_publication_keywords WHERE id = ANY(%s)", (writes.removed_link_ids,))
+    rows_imported = {
+        "publications_tagulous_publication_keywords": insert_rows(
+            target_conn,
+            """
+            INSERT INTO publications_tagulous_publication_keywords (name, slug, count, protected)
+            VALUES (%(name)s, %(slug)s, 0, false)
+            """,
+            writes.new_tags,
+        ),
+        "publications_publication_keywords": insert_rows(
+            target_conn,
+            """
+            INSERT INTO publications_publication_keywords (publication_id, tagulous_publication_keywords_id)
+            SELECT %(publication_id)s, id FROM publications_tagulous_publication_keywords WHERE slug = %(slug)s
+            """,
+            writes.new_links,
+        ),
+    }
+    with target_conn.cursor() as cursor:
+        # Tagulous keeps the number of uses on the tag and drops a tag nothing uses.
+        cursor.execute(
+            """
+            UPDATE publications_tagulous_publication_keywords t
+            SET count = used.count
+            FROM (
+              SELECT tag.id, count(pk.id) AS count
+              FROM publications_tagulous_publication_keywords tag
+              LEFT JOIN publications_publication_keywords pk ON pk.tagulous_publication_keywords_id = tag.id
+              GROUP BY tag.id
+            ) used
+            WHERE used.id = t.id AND t.count <> used.count
+            """
+        )
+        cursor.execute(
+            """
+            DELETE FROM publications_tagulous_publication_keywords
+            WHERE slug = ANY(%s) AND count = 0 AND NOT protected
+            """,
+            (list(writes.removed_slugs),),
+        )
+    if writes.removed_link_ids:
+        ctx.phase_warnings.append(
+            f"Publication tags phase removed {len(writes.removed_link_ids)} keywords that only repeated a post's v2 "
+            "blog category."
+        )
+    for publication_ids, reason in (
+        (writes.incomplete_publication_ids, "already have other keywords, so their v2 tags were not all added"),
+        (writes.missing_publication_ids, "have v2 tags but no publication with the same id and slug"),
+    ):
+        if publication_ids:
+            ctx.phase_warnings.append(
+                f"Publication tags phase: {len(publication_ids)} v2 posts {reason}; check them by hand: "
+                f"{', '.join(map(str, publication_ids))}"
+            )
+    return rows_imported
+
+
 def target_supports_menu_headings(conn: Connection[Any]) -> bool:
     """Whether the target schema has menu headings (backend for archetype-pal/frontend#146)."""
     return bool(
@@ -3999,6 +4109,7 @@ PHASE_IMPORTERS = {
     "image_text": import_image_text,
     "annotations": import_annotations,
     "publications": import_publications,
+    "publication_tags": import_publication_tags,
     "pages": import_pages,
     "target_only": import_target_only,
 }
