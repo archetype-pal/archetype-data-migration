@@ -129,7 +129,7 @@ CAROUSEL_LEGACY_SEARCH_PATH = "/digipal/search/facets"
 REVIEWED_CHARACTER_TYPES = frozenset(BUILTIN_CHARACTER_TYPES)
 REVIEWED_REPOSITORY_LABEL_FALLBACKS_BY_ID = dict(BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID)
 DEFAULT_HISTORICAL_ITEM_TYPE_VALUES = backend_choice_values(DEFAULT_HISTORICAL_ITEM_TYPE_LABELS)
-CAROUSEL_CURRENT_ABOUT_PATH = "/about/about-models-of-authority"
+CAROUSEL_CURRENT_ABOUT_PATH = "/about/about-the-project"
 CAROUSEL_LEGACY_SEARCH_IGNORED_PARAMS = {
     "@xp_allograph",
     "@xp_result_type",
@@ -167,7 +167,7 @@ PUBLICATION_MOA_HOSTS = (
     "https://www.modelsofauthority.ac.uk",
 )
 PUBLICATION_LEGACY_ABOUT_PATH_REWRITES = {
-    "/about/project-team/": "/about/about-models-of-authority",
+    "/about/project-team/": "/about/about-the-project",
 }
 PUBLICATION_LEGACY_MOA_PATH_REWRITES = {
     "/events/conferece/": "/publications/news/models-of-authority-public-conference",
