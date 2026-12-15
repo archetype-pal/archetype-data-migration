@@ -45,6 +45,7 @@ from migration_toolkit.backend_contract import (
 )
 from migration_toolkit.carousel import CarouselImagePathError, CarouselTitleError, carousel_image_path, carousel_title
 from migration_toolkit.dates import (
+    UNREAD,
     Current,
     DatesPlan,
     DateWrites,
@@ -789,7 +790,10 @@ def parse_date_weights(
     date_text: str | None, min_weight: Any = None, max_weight: Any = None, weight: Any = None
 ) -> tuple[int, int]:
     if min_weight is not None and max_weight is not None:
-        return int(min_weight), int(max_weight)
+        stored = int(min_weight), int(max_weight)
+        # 0 to 0, and -5000 or 5000 for an open end, are placeholders and not years.
+        if stored != (0, 0) and UNREAD[0] < stored[0] <= stored[1] < UNREAD[1]:
+            return stored
 
     read_years = date_years(date_text)
     if read_years:

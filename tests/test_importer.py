@@ -226,6 +226,14 @@ def test_parse_date_weights_reads_the_label_when_no_years_are_stored():
     assert parse_date_weights("Ca 1075", min_weight=1070.0) == (1070, 1080)
 
 
+@pytest.mark.parametrize("stored", ((0, 0), (-5000, 5000), (1200, 5000), (-5000, 1230), (1230, 1200)))
+def test_parse_date_weights_reads_the_label_when_the_stored_years_are_placeholders(stored):
+    assert parse_date_weights("early 13th century", min_weight=stored[0], max_weight=stored[1], weight=0) == (
+        1200,
+        1230,
+    )
+
+
 def test_parse_date_weights_falls_back_to_legacy_weights():
     assert parse_date_weights("", min_weight=1100, max_weight=1125, weight=None) == (1100, 1125)
     assert parse_date_weights(None, weight=1099) == (1099, 1099)
