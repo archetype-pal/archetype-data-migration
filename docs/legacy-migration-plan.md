@@ -164,8 +164,8 @@ Only rewrite URL-bearing publication links and known legacy absolute media
 prefixes for current-project hosts. Normalize old absolute upload URLs from
 `www.modelsofauthority.ac.uk` to same-origin `/media/uploads/...` paths. Do not
 rewrite already same-origin `/media/uploads/...` image sources unless a
-replacement asset location has been verified. Legacy upload assets should be
-restored/deployed as static media and recorded in the run evidence.
+replacement asset location has been verified. `copy_legacy_media` restores the
+legacy upload files at the same path; keep its report with the run evidence.
 
 Dead legacy external embeds should be removed during import rather than copied
 into the target publication HTML. Keep adjacent restored local media when it is
@@ -192,9 +192,10 @@ form is deliberately not guessed: a populated value blocks execution until its
 destination and asset-relocation policy have been explicitly reviewed.
 
 The post-import audit compares each source and target carousel row by preserved
-id and fails if the target does not contain the exact canonical path. Asset
-deployment is a separate operational check: each referenced file must also be
-present under the target media root before go-live.
+id and fails if the target does not contain the exact canonical path. The files
+are copied separately: `copy_legacy_media` puts each one at its canonical path
+under the target media root and reports the missing ones (see "Media Files" in
+the operator guide). Each referenced file must be present before go-live.
 
 ### Carousel Titles
 

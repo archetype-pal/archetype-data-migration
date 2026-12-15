@@ -56,6 +56,24 @@ if [[ -n "${SOURCE_MAPPING_PATH:-}" ]]; then
     env_args+=("-e" "SOURCE_MAPPING_PATH=/source-mapping.json")
   fi
 fi
+# Media directories for copy_legacy_media; only the target is writable.
+for name in LEGACY_MEDIA_ROOT LEGACY_IMAGE_ROOT TARGET_MEDIA_ROOT; do
+  [[ -n "${!name:-}" ]] || continue
+  if [[ ! -d "${!name}" ]]; then
+    echo "$name is not a directory: ${!name}" >&2
+    exit 2
+  fi
+  media_abs="$(cd "${!name}" && pwd)"
+  if [[ "$media_abs" == *:* ]]; then
+    echo "$name must not contain ':' (it is mounted as a docker volume): $media_abs" >&2
+    exit 2
+  fi
+  mount="/media-roots/$name"
+  mode=ro
+  [[ "$name" == TARGET_MEDIA_ROOT ]] && mode=rw
+  compose_cmd+=(-v "$media_abs:$mount:$mode")
+  env_args+=("-e" "$name=$mount")
+done
 if (( ${#env_args[@]} > 0 )); then
   compose_cmd+=("${env_args[@]}")
 fi
