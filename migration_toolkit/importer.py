@@ -3536,6 +3536,9 @@ def target_dates_state(conn: Connection[Any]) -> TargetDates:
 
 def apply_date_writes(conn: Connection[Any], writes: DateWrites) -> dict[str, int]:
     new_ids: dict[str, int] = {}
+    if writes.new_dates:
+        # A database restored or imported by hand can have its sequence behind its ids.
+        reset_sequences(conn, ("common_date",))
     with conn.cursor() as cursor:
         for key, date in writes.new_dates.items():
             start, end = date.years or (0, 0)

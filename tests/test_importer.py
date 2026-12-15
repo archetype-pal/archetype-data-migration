@@ -2343,8 +2343,10 @@ class _RecordingConnection:
         return _RecordingCursor(self)
 
 
-def test_apply_date_writes_fills_only_empty_fields_of_the_fixed_tables():
+def test_apply_date_writes_fills_only_empty_fields_of_the_fixed_tables(monkeypatch):
     conn = _RecordingConnection()
+    resets = []
+    monkeypatch.setattr("migration_toolkit.importer.reset_sequences", lambda _conn, tables: resets.append(tables))
     writes = DateWrites(
         new_dates={"803": FreeDate("803", (803, 803))},
         item_dates={1: "803", 2: 5},
@@ -2358,6 +2360,7 @@ def test_apply_date_writes_fills_only_empty_fields_of_the_fixed_tables():
 
     counts = apply_date_writes(conn, writes)
 
+    assert resets == [("common_date",)]
     assert conn.statements == [
         ("INSERT INTO common_date (date, min_weight, max_weight) VALUES (%s, %s, %s) RETURNING id", ("803", 803, 803)),
         ("UPDATE manuscripts_historicalitem SET date_id = %s WHERE id = %s AND date_id IS NULL", [(501, 1), (5, 2)]),
