@@ -418,18 +418,20 @@ def test_current_content_decision_tables_are_audited():
 
 def test_check_character_types_passes_reviewed_ontograph_type_mapping(monkeypatch):
     legacy_rows = [
-        {"id": 1, "name": "a", "ontograph_type_name": "letter"},
+        {"id": 1, "name": "a", "ontograph_type_name": "letter", "form_name": "minuscule"},
         {"id": 2, "name": "7", "ontograph_type_name": "abbreviation"},
         {"id": 3, "name": "et (&)", "ontograph_type_name": "character-sequence"},
         {"id": 4, "name": ".", "ontograph_type_name": "punctuation"},
         {"id": 5, "name": "accent", "ontograph_type_name": "accent"},
+        {"id": 6, "name": "_unspecified", "ontograph_type_name": "letter", "form_name": "n/a"},
     ]
     target_rows = [
-        {"id": 1, "type": "letter"},
-        {"id": 2, "type": "abbreviation"},
-        {"id": 3, "type": "character-sequence"},
-        {"id": 4, "type": "punctuation"},
-        {"id": 5, "type": "accent"},
+        {"id": 1, "type": "Minuscule Letter"},
+        {"id": 2, "type": "Symbol"},
+        {"id": 3, "type": "Symbol"},
+        {"id": 4, "type": "Punctuation"},
+        {"id": 5, "type": "Accent"},
+        {"id": 6, "type": None},
     ]
     rows = iter((legacy_rows, target_rows))
     monkeypatch.setattr("migration_toolkit.audit._dict_rows", lambda conn, query, params=None: next(rows))
@@ -437,13 +439,13 @@ def test_check_character_types_passes_reviewed_ontograph_type_mapping(monkeypatc
     result = check_character_types(None, None)
 
     assert result.status == "ok"
-    assert "5 character type value" in result.summary
+    assert "6 character type value" in result.summary
 
 
 def test_check_character_types_rejects_previous_wrong_form_mapping(monkeypatch):
     legacy_rows = [
-        {"id": 1, "name": "a", "ontograph_type_name": "letter"},
-        {"id": 2, "name": ".", "ontograph_type_name": "punctuation"},
+        {"id": 1, "name": "a", "ontograph_type_name": "letter", "form_name": "minuscule"},
+        {"id": 2, "name": ".", "ontograph_type_name": "punctuation", "form_name": "n/a"},
     ]
     target_rows = [
         {"id": 1, "type": "minuscule"},
@@ -461,7 +463,8 @@ def test_check_character_types_rejects_previous_wrong_form_mapping(monkeypatch):
             "reason": "target_type_mismatch",
             "name": "a",
             "ontograph_type_name": "letter",
-            "expected": "letter",
+            "form_name": "minuscule",
+            "expected": "Minuscule Letter",
             "actual": "minuscule",
         },
         {
@@ -469,7 +472,8 @@ def test_check_character_types_rejects_previous_wrong_form_mapping(monkeypatch):
             "reason": "target_type_mismatch",
             "name": ".",
             "ontograph_type_name": "punctuation",
-            "expected": "punctuation",
+            "form_name": "n/a",
+            "expected": "Punctuation",
             "actual": "n/a",
         },
     ]

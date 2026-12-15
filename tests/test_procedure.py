@@ -67,7 +67,9 @@ def test_procedure_cli_writes_guide_and_manifest(tmp_path):
 def test_every_importer_phase_has_a_procedure_phase_in_the_same_order():
     procedure_phases = [phase.key.split("_", 1)[1] for phase in MIGRATION_PHASES]
 
-    assert [phase for phase in procedure_phases if phase in PHASE_ORDER] == list(PHASE_ORDER)
+    # The publications procedure phase describes publication_tags.
+    expected = [phase for phase in PHASE_ORDER if phase != "publication_tags"]
+    assert [phase for phase in procedure_phases if phase in PHASE_ORDER] == expected
 
 
 def test_the_dates_phase_contract_follows_scribes_and_hands():
