@@ -55,7 +55,7 @@ from migration_toolkit.pages import (
     merge_nav_order,
     plan_pages,
 )
-from migration_toolkit.publication_tags import plan_publication_tag_writes
+from migration_toolkit.publication_tags import PublicationTagWrites, plan_publication_tag_writes
 from migration_toolkit.source_mapping import (
     BUILTIN_CHARACTER_TYPES,
     BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID,
@@ -3842,11 +3842,10 @@ def import_publications(ctx: ImportContext) -> dict[str, int]:
     return rows_imported
 
 
-def import_publication_tags(ctx: ImportContext) -> dict[str, int]:
-    target_conn = ctx.target_conn
-    writes = plan_publication_tag_writes(
+def publication_tag_writes(legacy_conn: Connection[Any], target_conn: Connection[Any]) -> PublicationTagWrites:
+    return plan_publication_tag_writes(
         legacy_tags=fetch_rows(
-            ctx.legacy_conn,
+            legacy_conn,
             """
             SELECT ak.object_pk AS publication_id, b.slug AS publication_slug, k.title AS name, k.slug
             FROM generic_assignedkeyword ak
@@ -3858,7 +3857,7 @@ def import_publication_tags(ctx: ImportContext) -> dict[str, int]:
             """,
         ),
         legacy_categories=fetch_rows(
-            ctx.legacy_conn,
+            legacy_conn,
             """
             SELECT bc.blogpost_id AS publication_id, b.slug AS publication_slug, c.slug
             FROM blog_blogpost_categories bc
@@ -3880,6 +3879,11 @@ def import_publication_tags(ctx: ImportContext) -> dict[str, int]:
             """,
         ),
     )
+
+
+def import_publication_tags(ctx: ImportContext) -> dict[str, int]:
+    target_conn = ctx.target_conn
+    writes = publication_tag_writes(ctx.legacy_conn, target_conn)
     # A database restored or imported by hand can have sequences behind its ids.
     reset_sequences(target_conn, PUBLICATION_TAG_TABLES)
     with target_conn.cursor() as cursor:
@@ -3924,20 +3928,7 @@ def import_publication_tags(ctx: ImportContext) -> dict[str, int]:
             """,
             (list(writes.removed_slugs),),
         )
-    if writes.removed_link_ids:
-        ctx.phase_warnings.append(
-            f"Publication tags phase removed {len(writes.removed_link_ids)} keywords that only repeated a post's v2 "
-            "blog category."
-        )
-    for publication_ids, reason in (
-        (writes.incomplete_publication_ids, "already have other keywords, so their v2 tags were not all added"),
-        (writes.missing_publication_ids, "have v2 tags but no publication with the same id and slug"),
-    ):
-        if publication_ids:
-            ctx.phase_warnings.append(
-                f"Publication tags phase: {len(publication_ids)} v2 posts {reason}; check them by hand: "
-                f"{', '.join(map(str, publication_ids))}"
-            )
+    ctx.phase_warnings.extend(writes.warnings())
     return rows_imported
 
 
@@ -4334,6 +4325,9 @@ def run_import(options: ImportOptions) -> ImportReport:
                 else:
                     skipped["pages_page"] = len(pages_plan.skipped)
                     warnings.extend(pages_plan.warnings())
+            # With the publications phase in the same dry run, the posts are not in the target yet.
+            if phase == "publication_tags" and not options.execute and "publications" not in phases:
+                warnings.extend(publication_tag_writes(legacy_conn, target_conn).warnings())
             if phase == "manuscripts":
                 if options.unsupported_description_policy == DESCRIPTION_POLICY_SKIP:
                     if skipped_description_rows:

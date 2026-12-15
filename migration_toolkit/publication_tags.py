@@ -23,6 +23,26 @@ class PublicationTagWrites:
     incomplete_publication_ids: list[int] = field(default_factory=list)
     missing_publication_ids: list[int] = field(default_factory=list)
 
+    def warnings(self) -> list[str]:
+        """What the phase changes and leaves to the operator, for a dry run and an execute run alike."""
+        messages = []
+        if self.removed_link_ids or self.new_links:
+            messages.append(
+                f"Publication tags phase: removes {len(self.removed_link_ids)} keywords that only repeat a post's v2 "
+                f"blog category ({', '.join(sorted(self.removed_slugs)) or 'none'}) and adds {len(self.new_links)} "
+                "v2 tags to posts."
+            )
+        for publication_ids, reason in (
+            (self.incomplete_publication_ids, "already have other keywords, so their v2 tags are not all added"),
+            (self.missing_publication_ids, "have v2 tags but no publication with the same id and slug"),
+        ):
+            if publication_ids:
+                messages.append(
+                    f"Publication tags phase: {len(publication_ids)} v2 posts {reason}; check them by hand: "
+                    f"{', '.join(map(str, publication_ids))}"
+                )
+        return messages
+
 
 def plan_publication_tag_writes(
     *,
@@ -67,9 +87,11 @@ def plan_publication_tag_writes(
             kept[publication_id].add(slug)
 
     for publication_id, tag_slugs in wanted.items():
-        if not kept[publication_id]:
-            writes.new_links += [{"publication_id": publication_id, "slug": slug} for slug in tag_slugs]
-        elif not kept[publication_id].issuperset(tag_slugs):
+        missing_slugs = [slug for slug in tag_slugs if slug not in kept[publication_id]]
+        # A v2 tag can be named like the post's category, whose keyword is the importer's own.
+        if kept[publication_id] <= categories[publication_id]:
+            writes.new_links += [{"publication_id": publication_id, "slug": slug} for slug in missing_slugs]
+        elif missing_slugs:
             writes.incomplete_publication_ids.append(publication_id)
     used = {link["slug"] for link in writes.new_links}
     writes.new_tags = [tag for tag in writes.new_tags if tag["slug"] in used]

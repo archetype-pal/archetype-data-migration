@@ -65,6 +65,29 @@ def test_a_target_that_already_has_the_v2_tags_is_left_alone():
     assert writes == plan([])
 
 
+def test_a_v2_tag_named_like_the_category_does_not_hold_back_the_others():
+    v2_tags = [v2_tag(1, "Blog", "blog"), v2_tag(1, "latin", "latin")]
+    writes = plan(v2_tags, categories=[v2_category(1)], tags=[BLOG], links=[(10, 1, "blog")])
+
+    assert writes.new_links == [{"publication_id": 1, "slug": "latin"}]
+    assert (writes.removed_link_ids, writes.incomplete_publication_ids) == ([], [])
+
+
+def test_warnings_name_the_removed_keywords_and_the_posts_to_check():
+    writes = plan(
+        [v2_tag(1, "latin", "latin"), v2_tag(2, "latin", "latin"), v2_tag(3, "latin", "latin", "gone")],
+        categories=[v2_category(1)],
+        tags=[BLOG, SCRIBES],
+        links=[(10, 1, "blog"), (11, 2, "scribes")],
+    )
+
+    changes, incomplete, missing = writes.warnings()
+    assert "removes 1 keywords" in changes and "(blog)" in changes and "adds 1 v2 tags" in changes
+    assert incomplete.endswith("by hand: 2")
+    assert missing.endswith("by hand: 3")
+    assert plan([]).warnings() == []
+
+
 def test_posts_with_other_keywords_are_listed_not_changed():
     writes = plan([v2_tag(1, "latin", "latin")], tags=[SCRIBES], links=[(10, 1, "scribes")])
 
