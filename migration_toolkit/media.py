@@ -58,14 +58,18 @@ STATUS_COPIED = "copied"
 STATUS_TO_COPY = "to_copy"
 STATUS_UNCHANGED = "unchanged"
 STATUS_TARGET_ONLY = "target_only"
+STATUS_EXTERNAL = "external"
 STATUS_MISSING = "missing"
 STATUS_NEEDS_CONVERSION = "needs_conversion"
 STATUS_CONFLICT = "conflict"
 STATUS_INVALID = "invalid"
 STATUS_ERROR = "error"
-OK_STATUSES = frozenset({STATUS_COPIED, STATUS_TO_COPY, STATUS_UNCHANGED, STATUS_TARGET_ONLY})
+OK_STATUSES = frozenset({STATUS_COPIED, STATUS_TO_COPY, STATUS_UNCHANGED, STATUS_TARGET_ONLY, STATUS_EXTERNAL})
 
-_MEDIA_ATTR_RE = re.compile(r"\b(?:src|href|poster)\s*=\s*(?P<quote>[\"'])(?P<url>[^\"']+)(?P=quote)", re.IGNORECASE)
+# Only the opening quote ends the URL: a file name can contain the other one ("King's seal.jpg").
+_MEDIA_ATTR_RE = re.compile(
+    r"\b(?:src|href|poster)\s*=\s*(?P<quote>[\"'])(?P<url>.*?)(?P=quote)", re.IGNORECASE | re.DOTALL
+)
 
 
 class LegacyMediaError(RuntimeError):
@@ -76,13 +80,15 @@ class LegacyMediaError(RuntimeError):
 class MediaReference:
     kind: str
     row: str
-    # Path under the target MEDIA_ROOT, or the raw legacy value when it is invalid.
+    # Path under the target MEDIA_ROOT, or the raw value when it is invalid or external.
     target: str
     # Places to look for the file under the legacy roots, best first.
     sources: tuple[str, ...] = ()
     # The same file in a format the target does not serve (a .tif scan imported as .jp2).
     unconverted_sources: tuple[str, ...] = ()
     problem: str | None = None
+    # A /media/ URL on a host that is not known to be the legacy site: reported, not copied.
+    external: bool = False
 
 
 @dataclass
@@ -161,27 +167,27 @@ def item_image_references(
     for row in rows:
         image_id = int(row["id"])
         target = legacy_image_path(row["iipimage"], row["image"], image_id=image_id, mapping=mapping)
-        if not target:
-            # The row was imported without an image; the item image audit covers that.
-            continue
+        label = f"digipal_image:{image_id}"
         override = mapping.item_image_path_overrides.get(image_id)
         values = (override.iipimage,) if override else (row["iipimage"], row["image"])
+        if not target:
+            unmapped = next((str(value).strip() for value in values if (value or "").strip()), None)
+            if unmapped:
+                problem = "Unsupported image path; the row was imported without an image."
+                references.append(MediaReference(KIND_ITEM_IMAGES, label, unmapped, problem=problem))
+            continue
         raw = next(str(value).strip() for value in values if legacy_image_path(value))
         suffix = PurePosixPath(target).suffix
         converted = str(PurePosixPath(raw).with_suffix(suffix))
         originals = _unique([raw, raw.removeprefix("jp2/")]) if converted != raw else ()
-        references.append(
-            MediaReference(
-                KIND_ITEM_IMAGES, f"digipal_image:{image_id}", target, _unique([converted, target]), originals
-            )
-        )
+        references.append(MediaReference(KIND_ITEM_IMAGES, label, target, _unique([converted, target]), originals))
     return references
 
 
 def html_references(
     kind: str, row: str, html: str | None, instance_netlocs: frozenset[str] = frozenset()
 ) -> list[MediaReference]:
-    """References to ``/media/...`` files in imported HTML; other hosts are external and left alone."""
+    """References to ``/media/...`` files in imported HTML; those on other hosts are marked external."""
 
     references = []
     for match in _MEDIA_ATTR_RE.finditer(html or ""):
@@ -191,10 +197,13 @@ def html_references(
             netloc = (parsed.hostname or "").removeprefix("www.")
         except ValueError:
             continue
-        if parsed.scheme not in ("", "http", "https") or (netloc and netloc not in instance_netlocs):
+        if parsed.scheme not in ("", "http", "https"):
             continue
         # A trailing slash is a link to a directory, not to a file.
         if not parsed.path.startswith(MEDIA_URL) or parsed.path.endswith("/"):
+            continue
+        if netloc and netloc not in instance_netlocs:
+            references.append(MediaReference(kind, row, url, external=True))
             continue
         path = media_path(unquote(parsed.path.removeprefix(MEDIA_URL)))
         if path is None:
@@ -222,6 +231,8 @@ def copy_media(
             files.append(
                 MediaFile(reference.target, STATUS_INVALID, detail=reference.problem, referenced_by=[reference.row])
             )
+        elif reference.external:
+            files.append(MediaFile(reference.target, STATUS_EXTERNAL, referenced_by=[reference.row]))
         else:
             by_target.setdefault(reference.target, []).append(reference)
 

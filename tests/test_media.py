@@ -161,13 +161,36 @@ def test_html_references_cover_local_files_only():
 
     references = html_references("publications", "p:1", html, frozenset({"legacy.example"}))
 
-    assert [reference.target for reference in references] == [
+    assert [reference.target for reference in references if reference.external] == [
+        "http://www.digipal.eu/media/uploads/external.jpg"
+    ]
+    assert [reference.target for reference in references if not reference.external] == [
         "uploads/Help page/a.jpg",
         "uploads/b c.pdf",
         "uploads/x:y&z.jpg",
         "uploads/own.pdf",
     ]
     assert html_references("publications", "p:1", None) == []
+
+
+def test_html_reference_can_contain_the_other_quote():
+    html = """
+      <img src=""><img src="/media/uploads/King's seal.jpg"> <a href='/media/uploads/the "big" one.pdf'>pdf</a>
+    """
+
+    assert [reference.target for reference in html_references("publications", "p:1", html)] == [
+        "uploads/King's seal.jpg",
+        'uploads/the "big" one.pdf',
+    ]
+
+
+def test_media_on_another_host_is_listed_but_not_a_problem(roots):
+    html = '<img src="http://www.modelsofauthority.ac.uk/media/uploads/d.jpg">'
+
+    files = copy_media(html_references("descriptions", "d:1", html), **roots, execute=True)
+
+    assert statuses(files) == {"http://www.modelsofauthority.ac.uk/media/uploads/d.jpg": "external"}
+    assert files[0].ok
 
 
 def test_html_reference_cannot_leave_the_media_root():
@@ -205,6 +228,14 @@ def test_unconverted_scan_is_reported_not_copied_under_the_wrong_format(roots):
 
     assert statuses(files) == {"moa/one.jp2": "needs_conversion"}
     assert not (roots["target_media_root"] / "moa/one.jp2").exists()
+
+
+def test_item_image_with_an_unsupported_path_is_reported(roots):
+    rows = [image_row("/m/abs.tif"), image_row("", "jp2/a/b", 2), image_row(" ", None, 3)]
+
+    files = copy_media(item_image_references(rows), **roots, execute=True)
+
+    assert statuses(files) == {"/m/abs.tif": "invalid", "jp2/a/b": "invalid"}
 
 
 def test_item_image_uses_the_source_mapping_override(roots):
