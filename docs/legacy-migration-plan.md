@@ -89,7 +89,7 @@ The current target is clearly a selective migration, not a full clone:
 | `digipal_hand` | `scribes_hand` | Id-preserved; legacy labels collapse into the target name. Display notes, internal notes and comments become one `scribes_handdescription` row with no source. `place_id` is the legacy assigned place, through the merged place ids. `display_order` is the hand's position in its item part, by legacy `num`, then name ignoring case, then id. |
 | `digipal_dateevidence` hand rows plus `digipal_reference` | `scribes_handprobabledate` | Dates phase, fill only. The hand date stays as copied; evidence dates other than it become probable dates, and every row's date, sources and evidence go into the hand's dating notes. |
 | `digipal_hand_images` | `scribes_hand_item_part_images` | Direct/id-preserved. |
-| `digipal_character` | `symbols_structure_character` | Id-preserved; `type` comes from `digipal_character.ontograph_id → digipal_ontograph.ontograph_type_id → digipal_ontographtype.name`, not from character form or ontograph name. |
+| `digipal_character` | `symbols_structure_character` | Id-preserved; `type` comes from `digipal_character.ontograph_id → digipal_ontograph.ontograph_type_id → digipal_ontographtype.name`, mapped to a backend character type; `digipal_character.form_id` only decides whether a letter is majuscule or minuscule. |
 | `digipal_allograph` | `symbols_structure_allograph` | Id-preserved. Synthetic placeholders require an explicit source policy. |
 | `digipal_component` | `symbols_structure_component` | Direct/id-preserved. |
 | `digipal_feature` | `symbols_structure_feature` | Direct/id-preserved. |
@@ -103,7 +103,7 @@ The current target is clearly a selective migration, not a full clone:
 | `digipal_graphcomponent_features` | `annotations_graphcomponent_features` | Mostly preserved but filtered. |
 | `digipal_graph_aspects` | `annotations_graph_positions` | Re-keyed and filtered with graph rows; six fewer rows in the current target snapshot. |
 | `blog_blogpost` plus `blog_blogpost_categories` | `publications_publication` | Id-preserved publication rows; legacy drafts stay Draft, published posts outside their publish or expiry window become Draft, and any status other than draft or published blocks the phase; categories drive type flags; author ids need special handling. |
-| `generic_assignedkeyword` plus `generic_keyword` | `publications_publication_keywords` | Blog-post keyword assignments re-keyed through tagulous keywords. |
+| `generic_assignedkeyword` plus `generic_keyword` | `publications_publication_keywords` | Blog-post keyword assignments re-keyed through tagulous keywords. The `publication_tags` phase adds them to a database imported before. |
 | `digipal_carouselitem` | `publications_carouselitem` | Id-preserved; field names transformed; image paths are mapped exactly from legacy `/media/uploads/Carousel/...` to canonical `carousel/...` values and audited by id; carousel links rewritten to current frontend routes. |
 | none | `worksets_workset` | Target-only user-saved lightbox/citable collection feature; row count depends on the target environment. |
 
@@ -155,7 +155,7 @@ articles.
 
 Approved old relative/current-project about/category/event/search URLs are also
 rewritten during import, including `/about/project-team/` to
-`/about/about-models-of-authority`, old blog category listings to current
+`/about/about-the-project`, old blog category listings to current
 publication listings, the known Models of Authority event pages to their
 migrated news records, and verified old search URLs to current `/search/...`
 routes. Absolute DigiPal and Exon Domesday publication links are preserved
@@ -166,8 +166,8 @@ Only rewrite URL-bearing publication links and known legacy absolute media
 prefixes for current-project hosts. Normalize old absolute upload URLs from
 `www.modelsofauthority.ac.uk` to same-origin `/media/uploads/...` paths. Do not
 rewrite already same-origin `/media/uploads/...` image sources unless a
-replacement asset location has been verified. Legacy upload assets should be
-restored/deployed as static media and recorded in the run evidence.
+replacement asset location has been verified. `copy_legacy_media` restores the
+legacy upload files at the same path; keep its report with the run evidence.
 
 Dead legacy external embeds should be removed during import rather than copied
 into the target publication HTML. Keep adjacent restored local media when it is
@@ -194,9 +194,10 @@ form is deliberately not guessed: a populated value blocks execution until its
 destination and asset-relocation policy have been explicitly reviewed.
 
 The post-import audit compares each source and target carousel row by preserved
-id and fails if the target does not contain the exact canonical path. Asset
-deployment is a separate operational check: each referenced file must also be
-present under the target media root before go-live.
+id and fails if the target does not contain the exact canonical path. The files
+are copied separately: `copy_legacy_media` puts each one at its canonical path
+under the target media root and reports the missing ones (see "Media Files" in
+the operator guide). Each referenced file must be present before go-live.
 
 ### Carousel Titles
 
@@ -220,7 +221,7 @@ parameter. Legacy `view=list` becomes current `view=table`; `view=grid` is
 preserved. Rewrite legacy `/digipal/page/{image_id}` and safe
 `/digipal/manuscripts/{item_part_id}/texts/view` carousel links through the same
 verified target image/item-part maps used for publication HTML. Rewrite the old
-`/about/` placeholder to `/about/about-models-of-authority`. Leave obsolete
+`/about/` placeholder to `/about/about-the-project`. Leave obsolete
 legacy collection carousel links blank until a current collection route is
 approved.
 

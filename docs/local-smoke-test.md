@@ -153,6 +153,24 @@ tables and continue unless performing an explicitly documented recovery test.
 Discard and recreate the disposable target so that the next trial starts from
 a known empty state.
 
+## Media Files
+
+With a copy of the legacy media directory, also test the file copy:
+
+```bash
+LEGACY_MEDIA_ROOT=/path/to/legacy/media \
+TARGET_MEDIA_ROOT=/path/to/disposable/media \
+TARGET_DATABASE_URL="$TARGET_DATABASE_URL" \
+LEGACY_DATABASE_NAME="$LEGACY_DATABASE_NAME" \
+DOCKER_BIN="$DOCKER_BIN" \
+./scripts/backend-compose-run.sh python -m commands.copy_legacy_media \
+  --manifest reports/local-smoke-media-dry-run.json
+```
+
+Add `--execute` to copy. A second run must report every copied file as
+`unchanged`. "Media Files" in [operator-guide.md](operator-guide.md) explains
+the statuses.
+
 ## Post-Import Audit
 
 ```bash

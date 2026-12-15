@@ -71,6 +71,8 @@ just audit
 just dry-run-import
 just execute-import-username-fallback <target-author-username>
 just execute-import <fallback-author-username>
+just dry-run-copy-media
+just copy-media
 just recreate-disposable-target <disposable-db-name>
 ```
 
@@ -83,6 +85,7 @@ The commands have different purposes:
 | `just dry-run-import` | Check connections, required tables, planning queries, phase order, source-profile warnings, and expected row counts. | Planning completed. Inserts, foreign keys, target constraints, and post-import equality were not tested. |
 | `just execute-import-username-fallback USERNAME` | Write supported mappings into a fresh target, mapping publication authors by username and using `USERNAME` only for missing target users. | All write phases completed and the post-import audit returned `ok` or an explicitly accepted `warn`. |
 | `just execute-import USERNAME` | Write supported mappings into a fresh target and intentionally assign every imported publication to one fallback author. | All write phases completed and the post-import audit returned the expected fallback-author warning. |
+| `just dry-run-copy-media`, `just copy-media` | Compare, then copy, the media files that the imported rows reference: carousel images, files in publication, page and description HTML, and page scans. Run after the import, with `LEGACY_MEDIA_ROOT` and `TARGET_MEDIA_ROOT` set. | Every referenced file is in the target media root. A missing or conflicting file gives a non-zero exit. See "Media Files" in [operator-guide.md](docs/operator-guide.md). |
 
 `USERNAME` must already exist in the target database as an `auth_user.username`.
 It is used only when the selected publication author policy needs a fallback

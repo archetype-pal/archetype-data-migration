@@ -63,7 +63,8 @@ def test_load_from_env_records_path_and_checksum(tmp_path, monkeypatch):
         [],
         {"unknown_key": {}},
         {"character_types": ["lettre"]},
-        {"character_types": {"lettre": ""}},
+        {"character_types": {"lettre": None}},
+        {"repository_label_fallbacks": {"3": ""}},
         {"repository_label_fallbacks": {"three": "X"}},
         {"item_image_path_overrides": {"4": {"reason": "no path"}}},
         {"item_image_path_overrides": {"4": ""}},
@@ -92,10 +93,26 @@ def test_character_type_uses_mapping_values():
         character_type("ligature", character_id=1, mapping=FRENCH)
 
 
+def test_a_character_type_key_can_name_the_form():
+    mapping = parse_source_mapping({"character_types": {"lettre": "Lettre", "lettre:majuscule": "Capitale"}})
+
+    assert mapping.character_type("lettre", "majuscule") == "Capitale"
+    assert mapping.character_type("lettre", "minuscule") == "Lettre"
+    assert mapping.character_type("ligature", "majuscule") is None
+
+
+def test_a_mapping_file_can_extend_the_builtin_character_types():
+    mapping = parse_source_mapping({"character_types": {**BUILTIN_CHARACTER_TYPES, "ligature": "Symbol"}})
+
+    assert mapping.character_type("ligature", "n/a") == "Symbol"
+    assert mapping.character_type("letter", "majuscule") == "Majuscule Letter"
+    assert mapping.character_type("letter", "n/a") == ""  # imported without a type
+
+
 def test_character_type_profile_uses_mapping(monkeypatch):
     rows = [
-        {"id": 1, "name": "a", "ontograph_type_name": "lettre"},
-        {"id": 2, "name": "?", "ontograph_type_name": "iconographie"},
+        {"id": 1, "name": "a", "ontograph_type_name": "lettre", "form_name": "minuscule"},
+        {"id": 2, "name": "?", "ontograph_type_name": "iconographie", "form_name": "n/a"},
     ]
     monkeypatch.setattr("migration_toolkit.importer.fetch_rows", lambda *_args, **_kwargs: rows)
 
