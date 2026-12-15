@@ -528,7 +528,8 @@ def test_hand_descriptions_plan_warnings_report_markup_without_a_rule():
 
 
 def test_hand_descriptions_phase_runs_after_hands_and_can_fill_a_database_imported_before():
-    assert PHASE_ORDER[PHASE_ORDER.index("scribes_hands") + 1] == "hand_descriptions"
+    assert PHASE_ORDER.index("hand_descriptions") > PHASE_ORDER.index("scribes_hands")
+    assert PHASE_ORDER[PHASE_ORDER.index("texts") + 1] == "hand_descriptions"
     assert PHASE_TARGET_TABLES["hand_descriptions"] == ()
     assert PHASE_IMPORTERS["hand_descriptions"] is import_hand_descriptions
     assert "digipal_handdescription" in REQUIRED_LEGACY_TABLES
