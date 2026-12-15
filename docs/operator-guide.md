@@ -14,6 +14,7 @@ The current safe position is deliberate: generate instructions, run preflight ch
 - `migration_toolkit/audit.py`: read-only audit/check engine.
 - `migration_toolkit/procedure.py`: this operator procedure definition.
 - `migration_toolkit/importer.py`: guarded write importer used by `migrate_legacy_data`.
+- `migration_toolkit/media.py`: media file copy used by `copy_legacy_media`.
 
 ## Deployment Rule
 
@@ -25,6 +26,7 @@ This migration should be a manual deployment lane, not an automatic step on ever
 - `audit_legacy_migration` compares source and target contents without writing. Against a fresh empty target, `fail` and a non-zero exit are normally expected because source rows are missing from the target; the generated report is still the useful baseline evidence.
 - `migrate_legacy_data` without `--execute` validates connections, tables, planning queries, phase order, and planned counts. It does not test inserts or target constraints.
 - `migrate_legacy_data --execute` writes supported mappings and then runs the post-import audit.
+- `copy_legacy_media` lists the media files the imported rows reference and compares them with the target media root; with `--execute` it copies them. Run it after the import.
 - `recreate_disposable_target` drops and recreates only explicitly named disposable trial databases; it is not a generic target-table cleanup command.
 - A post-import `fail` is a blocker. `--allow-warnings` accepts reviewed warnings only and never accepts `fail`.
 - `--unsupported-description-policy fail` is the default. Use `skip` only when text-only, unattached, or dangling `digipal_description` rows have been reviewed and accepted as excluded.
@@ -74,7 +76,7 @@ Legacy `digipal_cataloguenumber` rows must point at an existing historical item 
 | `01_backups` Backups And Restore Point | Create restorable source and target snapshots before trial or production imports. | legacy source database | target database |
 | `02_users_authors` Users And Publication Authors | Define the identity policy required before publication rows can be imported safely. | auth_user, blog_blogpost | auth_user, publications_publication |
 | `03_core_vocabularies` Core Vocabularies | Import stable shared vocabularies before dependent manuscript rows. | digipal_date, digipal_place, digipal_institution, digipal_format, digipal_source, digipal_repository | common_date, common_place, manuscripts_itemformat, manuscripts_bibliographicsource, manuscripts_repository |
-| `04_symbols` Symbol Structure | Import characters, allographs, components, features, and positions before graph annotations. | digipal_character, digipal_ontograph, digipal_ontographtype, digipal_allograph, digipal_component, digipal_feature, digipal_aspect | symbols_structure_character, symbols_structure_allograph, symbols_structure_component, symbols_structure_feature, symbols_structure_position |
+| `04_symbols` Symbol Structure | Import characters, allographs, components, features, and positions before graph annotations. | digipal_character, digipal_characterform, digipal_ontograph, digipal_ontographtype, digipal_allograph, digipal_component, digipal_feature, digipal_aspect | symbols_structure_character, symbols_structure_allograph, symbols_structure_component, symbols_structure_feature, symbols_structure_position |
 | `05_manuscripts` Manuscripts And Images | Import manuscript hierarchy and IIIF-backed item images. | digipal_currentitem, digipal_historicalitem, digipal_historicalitemtype, digipal_description, digipal_cataloguenumber, digipal_itemorigin, digipal_place, digipal_institution, digipal_itempart, digipal_itempartitem, digipal_image | manuscripts_currentitem, manuscripts_historicalitem, manuscripts_historicalitemdescription, manuscripts_cataloguenumber, manuscripts_historicalitemorigin, manuscripts_itempart, manuscripts_msdescarea, manuscripts_itemimage |
 | `06_scribes_hands` Scribes And Hands | Import scribes, hands, and image-hand links after item parts and images exist. | digipal_scribe, digipal_place, digipal_institution, digipal_script, digipal_hand, digipal_hand_images | scribes_scribe, scribes_script, scribes_hand, scribes_hand_item_part_images |
 | `07_dates` Dates | Fill item, hand, and scribe dates, probable dates, and dating notes from legacy date data. | digipal_date, digipal_historicalitem, digipal_dateevidence, digipal_historicalitemdate, digipal_hand, digipal_reference, digipal_scribe | common_date, manuscripts_historicalitem, manuscripts_historicalitemprobabledate, scribes_hand, scribes_handprobabledate, scribes_scribe |
@@ -169,13 +171,13 @@ Import characters, allographs, components, features, and positions before graph 
 
 Importer contract:
 - Preserve ids for direct vocabularies.
-- Map Character.type from digipal_character.ontograph_id through digipal_ontograph.ontograph_type_id to digipal_ontographtype.name; do not infer it from character form or ontograph name.
+- Map Character.type from digipal_character.ontograph_id through digipal_ontograph.ontograph_type_id to digipal_ontographtype.name, then to a backend character type; digipal_characterform.name only decides whether a letter is majuscule or minuscule. Do not infer it from ontograph name.
 - Create symbol placeholder rows only when a source-specific policy requires them.
 - Skip known stale/duplicate rows only when listed in the accepted audit warnings.
 
 Validation:
 - Unique allograph/component/position constraints pass.
-- Every Character.type value matches digipal_ontographtype.name by preserved character id.
+- Every Character.type value matches the mapped digipal_ontographtype.name by preserved character id.
 - Audit mappings for symbol tables are ok or match accepted warnings.
 
 Rollback: Delete symbol rows only before annotations are imported, or restore backup.
@@ -327,6 +329,7 @@ Importer contract:
 - Import a published blog post as Draft when its publish_date is in the future or its expiry_date has passed at import time, as Mezzanine hid it; it does not publish itself later. The dry run counts such posts and warns.
 - Use blog categories only for publication type flags.
 - Re-key Mezzanine generic blogpost keyword assignments through current tagulous tables.
+- On a target imported before its keywords came from v2 tags, run the publication_tags phase on its own: it removes keywords that only repeat a post's blog category and adds the v2 tags to posts left without any. It lists posts with other keywords instead of changing them, and a second run writes nothing. Its dry run shows the same counts and lists before anything is written.
 - Rewrite legacy /digipal/page/... publication hrefs to /manuscripts/{item_part_id}/images/{image_id}.
 - Map legacy graph query values through digipal_annotation.graph_id to annotations_graph.id.
 - Rewrite safe legacy /digipal/manuscripts/... hrefs to current manuscript and image text routes.
@@ -348,11 +351,11 @@ Validation:
 - Publication HTML has no remaining safely resolvable legacy /digipal/manuscripts/... hrefs after import.
 - Every carousel image path matches its canonical source-to-target mapping by id and starts with carousel/.
 - Every carousel title matches its reviewed source-to-target display mapping by id.
-- Every referenced carousel/... file exists and is readable in the deployment media root, or is listed in an approved asset-deployment artifact before go-live.
+- copy_legacy_media reports every referenced carousel/... file as present in the deployment media root, or the file is listed in an approved asset-deployment artifact before go-live.
 - Carousel URLs use current frontend routes and have no remaining legacy /digipal/... routes, /about/ placeholder, or view=list values.
 - Publication HTML has no remaining old absolute /media/uploads/... host prefixes.
 - Sample rewritten manuscript image/text links resolve, and graph query parameters open existing annotations.
-- Publication /media/uploads/... references have restored assets or an explicitly accepted asset plan.
+- copy_legacy_media reports every publication /media/uploads/... file as present, or the missing files have an explicitly accepted asset plan.
 - Publication pages with legacy bracket notes render matching note references as clickable internal anchors.
 
 Rollback: Delete publication keyword links, publications, and carousel rows for the phase or restore backup.
@@ -484,6 +487,18 @@ Rollback: Restore the pre-cutover target dump and return traffic to the previous
 ./scripts/backend-compose-run.sh python -m commands.migrate_legacy_data --execute --publication-author-policy legacy-id --allow-warnings --manifest reports/legacy-migration-import-run.json
 ```
 
+### List the media files the imported rows reference without copying them
+
+```bash
+./scripts/backend-compose-run.sh python -m commands.copy_legacy_media --manifest reports/legacy-media-copy-dry-run.json
+```
+
+### Copy the media files the imported rows reference
+
+```bash
+./scripts/backend-compose-run.sh python -m commands.copy_legacy_media --execute --manifest reports/legacy-media-copy-run.json
+```
+
 ### Recreate a disposable target between trials
 
 ```bash
@@ -543,3 +558,39 @@ If the source profile reports text-only, unattached, or dangling `digipal_descri
 The command refuses same-database URLs, missing tables, and non-empty import targets by default. Use `--allow-non-empty-target` only for an approved recovery or incremental trial.
 
 For repeat trials, use `recreate_disposable_target` on an explicitly named disposable database. After recreating it, apply backend migrations and recreate/verify the target publication author.
+
+## Media Files
+
+The importer writes database rows only. After it, copy the files those rows reference:
+
+```bash
+export LEGACY_MEDIA_ROOT=/path/to/legacy/media
+export TARGET_MEDIA_ROOT=/path/to/target/media
+./scripts/backend-compose-run.sh python -m commands.copy_legacy_media \
+  --manifest reports/legacy-media-copy-dry-run.json
+./scripts/backend-compose-run.sh python -m commands.copy_legacy_media --execute \
+  --manifest reports/legacy-media-copy-run.json
+```
+
+The Compose helper mounts these directories into the container, the legacy ones read-only. The container user must be able to write to the target directory.
+
+| Kind | Files | Legacy path to target path |
+| --- | --- | --- |
+| `carousel` | Home page carousel images | `uploads/Carousel/x.jpg` to `carousel/x.jpg` |
+| `publications`, `pages`, `descriptions` | `/media/...` files that the imported HTML shows or links | unchanged |
+| `item-images` | Page scans | `jp2/a/x.jp2` to `a/x.jp2` |
+
+Every kind is copied by default; repeat `--kind` to choose. Page scans can be very large: copy them apart, or leave them out when they are deployed another way. When the legacy image server had its own root, set `LEGACY_IMAGE_ROOT` too. Absolute URLs in the imported HTML count as local only for the `instance_hosts` of `--pages-config`; the others are `external`. If the manifest lists the legacy site's own host there, add it to `instance_hosts` to copy its files, and edit those URLs: they still point to the old site.
+
+| Status | Meaning |
+| --- | --- |
+| `to_copy`, `copied` | Found in the legacy root; planned or copied. |
+| `unchanged` | The target already has the same file. |
+| `target_only` | Not in the legacy root, but the target has a file at this path. |
+| `external` | A `/media/` URL on another host. Not copied. |
+| `missing` | In neither root. Find the file or accept the gap in the run manifest. |
+| `needs_conversion` | Only the `.tif` original exists while the row points at `.jp2`. Convert it. |
+| `conflict` | The target, or a second legacy file for the same path, has different content. Nothing is copied. `--overwrite` replaces a different target file. |
+| `invalid`, `error` | Unsafe or unsupported path, or a read or write error; see `detail`. |
+
+The command also runs the carousel, publication media and item image path checks of the audit. It exits non-zero when a check fails or a file has a status from `missing` down. It is safe to repeat: after a complete copy, a second run reports every file as `unchanged`.

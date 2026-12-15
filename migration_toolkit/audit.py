@@ -753,8 +753,8 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         category="symbols",
         strategy="id-preserved transformed type",
         notes=(
-            "Legacy ontograph type labels map directly to the target type field; the post-import audit checks "
-            "every transformed type by id."
+            "Legacy ontograph types, and the character form of letters, map to the target type field; the "
+            "post-import audit checks every transformed type by id."
         ),
     ),
     EntityMapping(
@@ -1041,7 +1041,7 @@ VALUE_AUDIT_COVERAGE: tuple[ValueAuditCoverage, ...] = (
         audited_fields=("type",),
         check_keys=("character_types",),
         coverage_type="row-value",
-        notes="Compares legacy ontograph type labels to target character type values by preserved id.",
+        notes="Compares mapped legacy ontograph types to target character type values by preserved id.",
     ),
     ValueAuditCoverage(
         entity_key="carousel_items",
@@ -2335,12 +2335,16 @@ def check_historical_item_types(
 
 
 def _audited_character_type(
-    ontograph_type_name: str | None, *, character_id: int, mapping: SourceMapping = DEFAULT_SOURCE_MAPPING
-) -> str:
-    value = mapping.character_type(ontograph_type_name)
+    ontograph_type_name: str | None,
+    form_name: str | None,
+    *,
+    character_id: int,
+    mapping: SourceMapping = DEFAULT_SOURCE_MAPPING,
+) -> str | None:
+    value = mapping.character_type(ontograph_type_name, form_name)
     if value is None:
         raise ValueError(f"Unsupported legacy ontograph type for character id {character_id}: {ontograph_type_name!r}")
-    return value
+    return value or None
 
 
 def check_character_types(
@@ -2349,8 +2353,9 @@ def check_character_types(
     legacy_rows = _dict_rows(
         legacy_conn,
         """
-        SELECT c.id, c.name, ot.name AS ontograph_type_name
+        SELECT c.id, c.name, ot.name AS ontograph_type_name, cf.name AS form_name
         FROM digipal_character c
+        LEFT JOIN digipal_characterform cf ON cf.id = c.form_id
         LEFT JOIN digipal_ontograph o ON o.id = c.ontograph_id
         LEFT JOIN digipal_ontographtype ot ON ot.id = o.ontograph_type_id
         ORDER BY c.id
@@ -2373,7 +2378,10 @@ def check_character_types(
         legacy_ids.add(row_id)
         try:
             expected = _audited_character_type(
-                legacy_row.get("ontograph_type_name"), character_id=row_id, mapping=mapping
+                legacy_row.get("ontograph_type_name"),
+                legacy_row.get("form_name"),
+                character_id=row_id,
+                mapping=mapping,
             )
         except ValueError as exc:
             problems.append(
@@ -2382,6 +2390,7 @@ def check_character_types(
                     "reason": "invalid_source_type",
                     "name": legacy_row.get("name"),
                     "ontograph_type_name": legacy_row.get("ontograph_type_name"),
+                    "form_name": legacy_row.get("form_name"),
                     "error": str(exc),
                 }
             )
@@ -2406,6 +2415,7 @@ def check_character_types(
                     "reason": "target_type_mismatch",
                     "name": legacy_row.get("name"),
                     "ontograph_type_name": legacy_row.get("ontograph_type_name"),
+                    "form_name": legacy_row.get("form_name"),
                     "expected": expected,
                     "actual": actual,
                 }
@@ -2427,8 +2437,8 @@ def check_character_types(
             title="Character types",
             status="fail",
             summary=(
-                f"{len(problems)} character type issue(s) found. Target values must match legacy "
-                "digipal_ontographtype.name values by preserved character id."
+                f"{len(problems)} character type issue(s) found. Target values must match the mapped "
+                "legacy ontograph type and character form by preserved character id."
             ),
             details=problems[:20],
         )
@@ -2437,7 +2447,7 @@ def check_character_types(
         key="character_types",
         title="Character types",
         status="ok",
-        summary=f"All {len(legacy_rows)} character type value(s) match legacy ontograph type labels.",
+        summary=f"All {len(legacy_rows)} character type value(s) match the mapped legacy ontograph types.",
     )
 
 
@@ -3095,6 +3105,7 @@ def run_audit(
                 "digipal_annotation",
                 "digipal_carouselitem",
                 "digipal_character",
+                "digipal_characterform",
                 "digipal_currentitem",
                 "digipal_date",
                 "digipal_graph",
