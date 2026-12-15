@@ -19,6 +19,7 @@ cli-check:
     python -m commands.migrate_legacy_data --help
     python -m commands.legacy_migration_procedure --help
     python -m commands.recreate_disposable_target --help
+    python -m commands.copy_legacy_media --help
     python -m commands.legacy_migration_procedure --output /tmp/operator-guide.md --manifest-template /tmp/legacy-migration-manifest-template.json
 
 # Render the static operator guide and manifest template.
@@ -53,6 +54,14 @@ execute-import AUTHOR:
 execute-import-username-fallback AUTHOR:
     BACKEND_REPO="{{backend_repo}}" ./scripts/backend-compose-run.sh python -m commands.migrate_legacy_data --execute --publication-author-policy username-fallback --publication-author-username "{{AUTHOR}}" --allow-warnings --manifest reports/legacy-migration-import-run.json
 
+# List the media files the imported rows reference, without copying. Needs LEGACY_MEDIA_ROOT and TARGET_MEDIA_ROOT.
+dry-run-copy-media *ARGS:
+    BACKEND_REPO="{{backend_repo}}" ./scripts/backend-compose-run.sh python -m commands.copy_legacy_media --manifest reports/legacy-media-copy-dry-run.json {{ARGS}}
+
+# Copy the media files the imported rows reference. Safe to repeat.
+copy-media *ARGS:
+    BACKEND_REPO="{{backend_repo}}" ./scripts/backend-compose-run.sh python -m commands.copy_legacy_media --execute --manifest reports/legacy-media-copy-run.json {{ARGS}}
+
 # Drop and recreate a disposable target database. Refuses normal DB names by default.
 recreate-disposable-target DB:
     BACKEND_REPO="{{backend_repo}}" ./scripts/backend-compose-run.sh python -m commands.recreate_disposable_target --database-name "{{DB}}" --confirm-name "{{DB}}" --execute --manifest "reports/{{DB}}-recreate.json"
@@ -63,3 +72,4 @@ help-commands:
     BACKEND_REPO="{{backend_repo}}" ./scripts/backend-compose-run.sh python -m commands.legacy_migration_procedure --help
     BACKEND_REPO="{{backend_repo}}" ./scripts/backend-compose-run.sh python -m commands.migrate_legacy_data --help
     BACKEND_REPO="{{backend_repo}}" ./scripts/backend-compose-run.sh python -m commands.recreate_disposable_target --help
+    BACKEND_REPO="{{backend_repo}}" ./scripts/backend-compose-run.sh python -m commands.copy_legacy_media --help

@@ -463,14 +463,15 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
             "Publication HTML has no remaining safely resolvable legacy /digipal/manuscripts/... hrefs after import.",
             "Every carousel image path matches its canonical source-to-target mapping by id and starts with carousel/.",
             "Every carousel title matches its reviewed source-to-target display mapping by id.",
-            "Every referenced carousel/... file exists and is readable in the deployment media root, or is listed "
-            "in an approved asset-deployment artifact before go-live.",
+            "copy_legacy_media reports every referenced carousel/... file as present in the deployment media root, "
+            "or the file is listed in an approved asset-deployment artifact before go-live.",
             "Carousel URLs use current frontend routes and have no remaining legacy /digipal/... routes, "
             "/about/ placeholder, or view=list values.",
             "Publication HTML has no remaining old absolute /media/uploads/... host prefixes.",
             "Sample rewritten manuscript image/text links resolve, and graph query parameters open existing "
             "annotations.",
-            "Publication /media/uploads/... references have restored assets or an explicitly accepted asset plan.",
+            "copy_legacy_media reports every publication /media/uploads/... file as present, or the missing files "
+            "have an explicitly accepted asset plan.",
             "Publication pages with legacy bracket notes render matching note references as clickable internal "
             "anchors.",
         ),
@@ -621,6 +622,16 @@ COMMANDS: tuple[tuple[str, str], ...] = (
         "--allow-warnings --manifest reports/legacy-migration-import-run.json",
     ),
     (
+        "List the media files the imported rows reference without copying them",
+        "./scripts/backend-compose-run.sh python -m commands.copy_legacy_media "
+        "--manifest reports/legacy-media-copy-dry-run.json",
+    ),
+    (
+        "Copy the media files the imported rows reference",
+        "./scripts/backend-compose-run.sh python -m commands.copy_legacy_media --execute "
+        "--manifest reports/legacy-media-copy-run.json",
+    ),
+    (
         "Recreate a disposable target between trials",
         "./scripts/backend-compose-run.sh python -m commands.recreate_disposable_target "
         "--database-name legacy_import_trial_YYYYMMDD "
@@ -709,6 +720,7 @@ def build_procedure_dict(audit_report: AuditReport | None = None) -> dict[str, A
             "migration_toolkit/audit.py",
             "migration_toolkit/procedure.py",
             "migration_toolkit/importer.py",
+            "migration_toolkit/media.py",
         ],
         "safety_gates": [
             {
@@ -768,6 +780,7 @@ def render_procedure_markdown(audit_report: AuditReport | None = None) -> str:
         "- `migration_toolkit/audit.py`: read-only audit/check engine.",
         "- `migration_toolkit/procedure.py`: this operator procedure definition.",
         "- `migration_toolkit/importer.py`: guarded write importer used by `migrate_legacy_data`.",
+        "- `migration_toolkit/media.py`: media file copy used by `copy_legacy_media`.",
         "",
     ]
 
@@ -800,6 +813,8 @@ def render_procedure_markdown(audit_report: AuditReport | None = None) -> str:
             "- `migrate_legacy_data` without `--execute` validates connections, tables, planning queries, phase "
             "order, and planned counts. It does not test inserts or target constraints.",
             "- `migrate_legacy_data --execute` writes supported mappings and then runs the post-import audit.",
+            "- `copy_legacy_media` lists the media files the imported rows reference and compares them with the target "
+            "media root; with `--execute` it copies them. Run it after the import.",
             "- `recreate_disposable_target` drops and recreates only explicitly named disposable trial databases; "
             "it is not a generic target-table cleanup command.",
             "- A post-import `fail` is a blocker. `--allow-warnings` accepts reviewed warnings only and never "
@@ -958,6 +973,49 @@ def render_procedure_markdown(audit_report: AuditReport | None = None) -> str:
             "",
             "For repeat trials, use `recreate_disposable_target` on an explicitly named disposable database. "
             "After recreating it, apply backend migrations and recreate/verify the target publication author.",
+            "",
+            "## Media Files",
+            "",
+            "The importer writes database rows only. After it, copy the files those rows reference:",
+            "",
+            "```bash",
+            "export LEGACY_MEDIA_ROOT=/path/to/legacy/media",
+            "export TARGET_MEDIA_ROOT=/path/to/target/media",
+            "./scripts/backend-compose-run.sh python -m commands.copy_legacy_media \\",
+            "  --manifest reports/legacy-media-copy-dry-run.json",
+            "./scripts/backend-compose-run.sh python -m commands.copy_legacy_media --execute \\",
+            "  --manifest reports/legacy-media-copy-run.json",
+            "```",
+            "",
+            "The Compose helper mounts these directories into the container, the legacy ones read-only. The container "
+            "user must be able to write to the target directory.",
+            "",
+            "| Kind | Files | Legacy path to target path |",
+            "| --- | --- | --- |",
+            "| `carousel` | Home page carousel images | `uploads/Carousel/x.jpg` to `carousel/x.jpg` |",
+            "| `publications`, `pages`, `descriptions` | `/media/...` files that the imported HTML shows or links | "
+            "unchanged |",
+            "| `item-images` | Page scans | `jp2/a/x.jp2` to `a/x.jp2` |",
+            "",
+            "Every kind is copied by default; repeat `--kind` to choose. Page scans can be very large: copy them "
+            "apart, or leave them out when they are deployed another way. When the legacy image server had its own "
+            "root, set `LEGACY_IMAGE_ROOT` too. Absolute URLs in page HTML count as local only for the "
+            "`instance_hosts` of `--pages-config`.",
+            "",
+            "| Status | Meaning |",
+            "| --- | --- |",
+            "| `to_copy`, `copied` | Found in the legacy root; planned or copied. |",
+            "| `unchanged` | The target already has the same file. |",
+            "| `target_only` | Not in the legacy root, but the target has a file at this path. |",
+            "| `missing` | In neither root. Find the file or accept the gap in the run manifest. |",
+            "| `needs_conversion` | Only the `.tif` original exists while the row points at `.jp2`. Convert it. |",
+            "| `conflict` | The target, or a second legacy file for the same path, has different content. Nothing is "
+            "copied. `--overwrite` replaces a different target file. |",
+            "| `invalid`, `error` | Unsafe path, or a read or write error; see `detail`. |",
+            "",
+            "The command also runs the carousel, publication media and item image path checks of the audit. It exits "
+            "non-zero when a check fails or a file has a status from `missing` down. It is safe to repeat: after a "
+            "complete copy, a second run reports every file as `unchanged`.",
         ]
     )
 
