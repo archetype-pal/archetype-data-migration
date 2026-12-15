@@ -1001,8 +1001,8 @@ def render_procedure_markdown(audit_report: AuditReport | None = None) -> str:
             "apart, or leave them out when they are deployed another way. When the legacy image server had its own "
             "root, set `LEGACY_IMAGE_ROOT` too. Absolute URLs in the imported HTML count as local only for the "
             "`instance_hosts` of `--pages-config`; the others are `external`. If the manifest lists the legacy "
-            "site's own host there, add it to `instance_hosts` to copy its files, and edit those URLs: they still point to the "
-            "old site.",
+            "site's own host there, add it to `instance_hosts` to copy its files, and edit those URLs: they still "
+            "point to the old site.",
             "",
             "| Status | Meaning |",
             "| --- | --- |",
