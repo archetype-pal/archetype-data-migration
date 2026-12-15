@@ -63,7 +63,8 @@ def test_load_from_env_records_path_and_checksum(tmp_path, monkeypatch):
         [],
         {"unknown_key": {}},
         {"character_types": ["lettre"]},
-        {"character_types": {"lettre": ""}},
+        {"character_types": {"lettre": None}},
+        {"repository_label_fallbacks": {"3": ""}},
         {"repository_label_fallbacks": {"three": "X"}},
         {"item_image_path_overrides": {"4": {"reason": "no path"}}},
         {"item_image_path_overrides": {"4": ""}},
@@ -98,6 +99,14 @@ def test_a_character_type_key_can_name_the_form():
     assert mapping.character_type("lettre", "majuscule") == "Capitale"
     assert mapping.character_type("lettre", "minuscule") == "Lettre"
     assert mapping.character_type("ligature", "majuscule") is None
+
+
+def test_a_mapping_file_can_extend_the_builtin_character_types():
+    mapping = parse_source_mapping({"character_types": {**BUILTIN_CHARACTER_TYPES, "ligature": "Symbol"}})
+
+    assert mapping.character_type("ligature", "n/a") == "Symbol"
+    assert mapping.character_type("letter", "majuscule") == "Majuscule Letter"
+    assert mapping.character_type("letter", "n/a") == ""  # imported without a type
 
 
 def test_character_type_profile_uses_mapping(monkeypatch):

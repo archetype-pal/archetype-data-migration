@@ -6,7 +6,12 @@ Those decisions live in a JSON *source mapping* file (one per source, kept with 
 run manifest), never in code:
 
     {
-      "character_types": {"lettre": "lettre", "ponctuation": "ponctuation"},
+      "character_types": {
+        "lettre:majuscule": "Majuscule Letter",
+        "lettre:minuscule": "Minuscule Letter",
+        "lettre": "",
+        "ponctuation": "Punctuation"
+      },
       "repository_label_fallbacks": {},
       "item_image_path_overrides": {
         "4": {"iipimage": "pim/jp2/x/0001.tif", "reason": "legacy row was tampered with"}
@@ -16,6 +21,7 @@ run manifest), never in code:
 - ``character_types``: legacy ``digipal_ontographtype.name`` -> target ``Character.type``, which
   should be one of the backend's ``CHARACTER_ITEM_TYPES``. A key can add the legacy
   ``digipal_characterform.name`` after a colon (``"letter:majuscule"``); it wins over the plain key.
+  An empty target (``""``) imports the character without a type.
   Replaces the built-in reviewed list; legacy types not listed stay unsupported.
 - ``repository_label_fallbacks``: legacy ``digipal_repository.id`` -> target label used when
   the legacy row has no usable short name. Replaces the built-in fallbacks (``{}`` disables them).
@@ -158,13 +164,14 @@ def _int_key(key: str, section: str) -> int:
         raise SourceMappingError(f"{section}: key {key!r} must be a legacy integer id") from None
 
 
-def _str_map(value: Any, section: str) -> dict[str, str]:
+def _str_map(value: Any, section: str, *, allow_empty: bool = False) -> dict[str, str]:
     if not isinstance(value, dict):
         raise SourceMappingError(f"{section} must be a JSON object")
     result: dict[str, str] = {}
     for key, target in value.items():
-        if not isinstance(target, str) or not target.strip():
-            raise SourceMappingError(f"{section}: value for {key!r} must be a non-empty string")
+        if not isinstance(target, str) or not (allow_empty or target.strip()):
+            expected = "a string" if allow_empty else "a non-empty string"
+            raise SourceMappingError(f"{section}: value for {key!r} must be {expected}")
         result[str(key).strip()] = target.strip()
     return result
 
@@ -228,7 +235,7 @@ def parse_source_mapping(data: Any, *, path: str | None = None, sha256: str | No
 
     kwargs: dict[str, Any] = {}
     if "character_types" in data:
-        kwargs["character_types"] = _str_map(data["character_types"], "character_types")
+        kwargs["character_types"] = _str_map(data["character_types"], "character_types", allow_empty=True)
     if "repository_label_fallbacks" in data:
         labels = _str_map(data["repository_label_fallbacks"], "repository_label_fallbacks")
         kwargs["repository_label_fallbacks"] = {
