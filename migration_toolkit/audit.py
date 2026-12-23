@@ -1620,8 +1620,8 @@ def check_publication_author_mapping(
             title="Publication author mapping",
             status="warn",
             summary=(
-                "Publication author ids are not a safe migration key because target users were seeded before "
-                "legacy users. Map authors by username/email or choose an explicit fallback author."
+                "Publication author ids are not a safe migration key because target user ids do not match the "
+                "legacy ones. Map authors by username/email or choose an explicit fallback author."
             ),
             details=mismatches,
         )
