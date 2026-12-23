@@ -245,8 +245,8 @@ Expect standard Django/DRF tables alongside the project tables:
   `django_session`.
 - `authtoken_token`.
 
-The `apps.users` app currently has a data migration that creates local
-superusers; it does not define a custom user table.
+The `apps.users` app does not define a custom user table, and a freshly
+migrated database has no accounts.
 
 ## Important Constraints
 

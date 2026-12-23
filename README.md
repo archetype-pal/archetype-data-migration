@@ -89,7 +89,10 @@ The commands have different purposes:
 
 `USERNAME` must already exist in the target database as an `auth_user.username`.
 It is used only when the selected publication author policy needs a fallback
-target user; it is not a new user created by the migration command.
+target user; it is not a new user created by the migration command. A freshly
+migrated database has no accounts, so create it there first, for instance with
+the backend's `createsuperuser` run with
+`-e DATABASE_URL=<TARGET_DATABASE_URL>`.
 
 Audit status must be interpreted in context:
 
