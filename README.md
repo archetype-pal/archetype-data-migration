@@ -53,6 +53,23 @@ TARGET_DATABASE_URL=postgresql://<user>:<password>@<host>:<port>/<target_databas
 
 The toolkit can also derive a legacy URL from the target URL when both databases live on the same Postgres server. In that case set `LEGACY_DATABASE_NAME` and either `TARGET_DATABASE_URL` or `DATABASE_URL`.
 
+## Updating an existing Models of Authority site
+
+For a site that already holds this data and moves to an Archetype version where images have a Position (`sequence`)
+field. Until its images are numbered, a charter's dorse is shown before its face. Back up the database, update the site
+as usual, migrations included, then run this in the infrastructure repository, with `MIGRATION_REPO` set to this
+repository's path:
+
+```bash
+just setup-search-indexes
+docker compose exec -T api python manage.py shell < "$MIGRATION_REPO/scripts/number_moa_images.py"
+docker compose exec -T -e WRITE=1 api python manage.py shell < "$MIGRATION_REPO/scripts/number_moa_images.py"
+just reindex
+```
+
+The first script run only shows the counts. Numbers that editors have already set are kept. Other projects set the order
+in the backoffice, or adapt the script's three words.
+
 ## Source Database Compatibility
 
 The toolkit was developed and smoke-tested against one inspected DigiPal
