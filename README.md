@@ -30,6 +30,10 @@ The backend checkout supplies the current Django environment, Postgres network, 
 The audit/import commands also read the backend contract for configured target choices such as `HISTORICAL_ITEM_TYPES`;
 pass `--backend-root` only when the backend checkout cannot be discovered from `BACKEND_REPO` or `/app`.
 
+List the source's document types in the backend's `HISTORICAL_ITEM_TYPES` before an import: the built-in list is general,
+and the import stops before writing when a source type is not in it. For Models of Authority:
+`Agreement,Brieve,Brieve-Charter,Charter,Charter/Brieve,Diploma,Inquest,Letter,Memorandum,Notification,Notitia,Papal letter,Receipt,Settlement`.
+
 Direct local Python is fine for unit tests and offline rendering, but trial/staging/production database operations should use the Compose helper.
 
 ## Configuration
