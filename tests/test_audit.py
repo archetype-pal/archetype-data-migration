@@ -1,6 +1,8 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 
+import pytest
+
 from commands.audit_legacy_migration import main as audit_main
 from migration_toolkit.audit import (
     ENTITY_MAPPINGS,
