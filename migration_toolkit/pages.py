@@ -55,7 +55,6 @@ DEFAULT_BUILTIN_LINKS: tuple[tuple[str, str], ...] = (
     ("/blog/category/news", "news"),
     ("/blog/category/blog", "blogs"),
     ("/blog", "blogs"),
-    ("/events", "events"),
 )
 DEFAULT_ABOUT_SLUGS: tuple[str, ...] = ("about",)
 # Mezzanine "fragments" hold footer text, footer logos and home-page snippets,

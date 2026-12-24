@@ -1,6 +1,8 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 
+import pytest
+
 from commands.audit_legacy_migration import main as audit_main
 from migration_toolkit.audit import (
     ENTITY_MAPPINGS,
@@ -650,27 +652,27 @@ def test_check_site_label_keys_fails_missing_or_unexpected_keys(monkeypatch):
     assert result.details == [{"missing": ["footerLine2"], "unexpected": ["legacyFooterCopy"]}]
 
 
-def test_check_public_site_feature_settings_passes_expected_current_keys(monkeypatch):
+@pytest.mark.parametrize("retired", [set(), {"site_features.sections.events"}])
+def test_check_public_site_feature_settings_passes_current_keys_with_or_without_retired_ones(monkeypatch, retired):
+    keys = sorted(EXPECTED_PUBLIC_SITE_FEATURE_KEYS | retired)
     monkeypatch.setattr(
         "migration_toolkit.audit._dict_rows",
-        lambda conn, query, params=None: [
-            {"key": key, "is_active": True, "is_public": True} for key in sorted(EXPECTED_PUBLIC_SITE_FEATURE_KEYS)
-        ],
+        lambda conn, query, params=None: [{"key": key, "is_active": True, "is_public": True} for key in keys],
     )
 
     result = check_public_site_feature_settings(None)
 
     assert result.status == "ok"
-    assert "45 public site_features.* setting key" in result.summary
+    assert "44 public site_features.* setting key" in result.summary
 
 
 def test_check_public_site_feature_settings_fails_missing_unexpected_or_private_keys(monkeypatch):
     rows = [
         {"key": key, "is_active": True, "is_public": True}
-        for key in sorted(EXPECTED_PUBLIC_SITE_FEATURE_KEYS - {"site_features.sections.events"})
+        for key in sorted(EXPECTED_PUBLIC_SITE_FEATURE_KEYS - {"site_features.sections.news"})
     ]
     rows.append({"key": "site_features.sections.legacy", "is_active": True, "is_public": True})
-    rows.append({"key": "site_features.sections.events", "is_active": True, "is_public": False})
+    rows.append({"key": "site_features.sections.news", "is_active": True, "is_public": False})
     monkeypatch.setattr("migration_toolkit.audit._dict_rows", lambda conn, query, params=None: rows)
 
     result = check_public_site_feature_settings(None)
@@ -680,7 +682,7 @@ def test_check_public_site_feature_settings_fails_missing_unexpected_or_private_
         {
             "missing": [],
             "unexpected": ["site_features.sections.legacy"],
-            "inactive_or_private": ["site_features.sections.events"],
+            "inactive_or_private": ["site_features.sections.news"],
         }
     ]
 

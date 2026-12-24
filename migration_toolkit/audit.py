@@ -112,7 +112,6 @@ EXPECTED_PUBLIC_SITE_FEATURE_KEYS: frozenset[str] = frozenset(
         "site_features.sections.news",
         "site_features.sections.blogs",
         "site_features.sections.featureArticles",
-        "site_features.sections.events",
         "site_features.sections.about",
         "site_features.sectionOrder",
         # backend common 0015_seed_theme_colors and 0016_seed_branding_and_header_colors
@@ -154,6 +153,8 @@ EXPECTED_PUBLIC_SITE_FEATURE_KEYS: frozenset[str] = frozenset(
         "site_features.searchCategories.places.visibleFacets",
     }
 )
+# Only on sites created before backend#377, which dropped it. Nothing reads it.
+RETIRED_PUBLIC_SITE_FEATURE_KEYS: frozenset[str] = frozenset({"site_features.sections.events"})
 
 
 class LegacyMigrationAuditError(RuntimeError):
@@ -2496,7 +2497,7 @@ def check_public_site_feature_settings(target_conn: Connection[Any]) -> CheckRes
     )
     actual_keys = {str(row["key"]) for row in rows}
     missing = sorted(EXPECTED_PUBLIC_SITE_FEATURE_KEYS - actual_keys)
-    unexpected = sorted(actual_keys - EXPECTED_PUBLIC_SITE_FEATURE_KEYS)
+    unexpected = sorted(actual_keys - EXPECTED_PUBLIC_SITE_FEATURE_KEYS - RETIRED_PUBLIC_SITE_FEATURE_KEYS)
     inactive_or_private = sorted(
         str(row["key"])
         for row in rows
