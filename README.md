@@ -53,12 +53,14 @@ TARGET_DATABASE_URL=postgresql://<user>:<password>@<host>:<port>/<target_databas
 
 The toolkit can also derive a legacy URL from the target URL when both databases live on the same Postgres server. In that case set `LEGACY_DATABASE_NAME` and either `TARGET_DATABASE_URL` or `DATABASE_URL`.
 
-## Updating an existing Models of Authority site
+## Numbering the images of Models of Authority
 
-For a site that already holds this data and moves to an Archetype version where images have a Position (`sequence`)
-field. Until its images are numbered, a charter's dorse is shown before its face. Back up the database, update the site
-as usual, migrations included, then run this in the infrastructure repository, with `MIGRATION_REPO` set to this
-repository's path:
+Archetype orders a manuscript's images by their Position (`sequence`) field, which the importer leaves empty. Until the
+images are numbered, a charter's dorse is shown before its face. This applies to a site that already holds this data and
+moves to a version with that field, and to a new import.
+
+Back up the database, finish the update (migrations included) or the import, then run this in the infrastructure
+repository, with `MIGRATION_REPO` set to this repository's path:
 
 ```bash
 just setup-search-indexes

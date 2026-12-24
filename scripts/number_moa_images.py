@@ -1,7 +1,7 @@
 """Number the images of Models of Authority: face, dorse, then seals.
 
-For a site already running this data; see "Updating an existing Models of Authority site" in the README.
-Reads the numbers it would give; WRITE=1 saves them. Safe to repeat: parts where any image has a number
+See "Numbering the images of Models of Authority" in the README.
+Shows how many images it would number; WRITE=1 saves the numbers. Safe to repeat: parts where any image has a number
 are left alone, and images whose locus starts with none of the three words get none.
 """
 
