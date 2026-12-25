@@ -1111,6 +1111,7 @@ def test_allograph_mapping_does_not_allow_synthetic_placeholder_by_default():
 
 
 def test_database_urls_default_from_environment(monkeypatch):
+    monkeypatch.delenv("TARGET_DATABASE_NAME", raising=False)
     monkeypatch.delenv("LEGACY_DATABASE_URL", raising=False)
     monkeypatch.delenv("TARGET_DATABASE_URL", raising=False)
     monkeypatch.delenv("LEGACY_DATABASE_NAME", raising=False)
@@ -1130,6 +1131,17 @@ def test_explicit_database_urls_override_environment(monkeypatch):
 
     assert target_url_from_env() == "postgresql://postgres:other@postgres:5432/current"
     assert legacy_url_from_env() == "postgresql://postgres:other@postgres:5432/legacy"
+
+
+def test_a_target_named_apart_wins_over_the_backend_working_database(monkeypatch):
+    monkeypatch.delenv("TARGET_DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:secret@postgres:5432/working")
+    monkeypatch.setenv("TARGET_DATABASE_NAME", "trial")
+
+    assert target_url_from_env() == "postgresql://postgres:secret@postgres:5432/trial"
+
+    monkeypatch.delenv("TARGET_DATABASE_NAME")
+    assert target_url_from_env() == "postgresql://postgres:secret@postgres:5432/working"
 
 
 def test_legacy_url_can_derive_from_explicit_target_url(monkeypatch):

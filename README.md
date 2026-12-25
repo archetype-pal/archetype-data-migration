@@ -51,7 +51,7 @@ LEGACY_DATABASE_URL=postgresql://<user>:<password>@<host>:<port>/<legacy_databas
 TARGET_DATABASE_URL=postgresql://<user>:<password>@<host>:<port>/<target_database>
 ```
 
-The toolkit can also derive a legacy URL from the target URL when both databases live on the same Postgres server. In that case set `LEGACY_DATABASE_NAME` and either `TARGET_DATABASE_URL` or `DATABASE_URL`.
+The toolkit can also derive a legacy URL from the target URL when both databases live on the same Postgres server. In that case set `LEGACY_DATABASE_NAME` and either `TARGET_DATABASE_URL` or `DATABASE_URL`. `TARGET_DATABASE_NAME`, when set, replaces the database in `DATABASE_URL`.
 
 ## Numbering the images of Models of Authority
 

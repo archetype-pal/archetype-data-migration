@@ -34,9 +34,12 @@ compose_cmd=(
   compose
   --project-directory "$backend_repo"
   -f "$backend_repo/compose.yaml"
-  run
-  --rm
 )
+# The backend keeps its Compose settings in config/.env; without them the services start with blank ones.
+if [[ -f "$backend_repo/config/.env" ]]; then
+  compose_cmd+=(--env-file "$backend_repo/config/.env")
+fi
+compose_cmd+=(run --rm)
 # A source mapping file outside this repo is mounted read-only; inside the repo it is
 # already visible under /migration.
 if [[ -n "${SOURCE_MAPPING_PATH:-}" ]]; then

@@ -1126,12 +1126,17 @@ def legacy_url_from_env(base_url: str | None = None) -> str:
 
 
 def target_url_from_env() -> str:
-    fallback_name = (
-        os.environ.get("TARGET_DATABASE_NAME") or os.environ.get("POSTGRES_DB") or DEFAULT_TARGET_DATABASE_NAME
-    )
-    return (
-        os.environ.get("TARGET_DATABASE_URL") or os.environ.get("DATABASE_URL") or _fallback_database_url(fallback_name)
-    )
+    explicit = os.environ.get("TARGET_DATABASE_URL")
+    if explicit:
+        return explicit
+
+    # DATABASE_URL is the backend's own working database: a target named apart must win over it.
+    target_database_name = os.environ.get("TARGET_DATABASE_NAME")
+    database_url = os.environ.get("DATABASE_URL")
+    if database_url:
+        return _database_url_with_name(database_url, target_database_name) if target_database_name else database_url
+
+    return _fallback_database_url(target_database_name or os.environ.get("POSTGRES_DB") or DEFAULT_TARGET_DATABASE_NAME)
 
 
 def _validate_table_name(table_name: str) -> None:
