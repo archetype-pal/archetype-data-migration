@@ -1115,8 +1115,9 @@ def render_procedure_markdown(audit_report: AuditReport | None = None) -> str:
             "point to the old site.",
             "",
             "The image server needs JPEG 2000 scans. When the legacy ones are TIFFs, convert a writable copy of them "
-            "first, with the backend's script. It needs libvips (`apt-get install libvips-tools`), keeps the TIFFs, "
-            "writes each `.jp2` beside its TIFF, and continues where it stopped when run again:",
+            "first, with the backend's script. It needs libvips and Pillow (`apt-get install libvips-tools "
+            "python3-pil`), keeps the TIFFs, writes each `.jp2` beside its TIFF, and skips those that already have one. "
+            "If it was interrupted, delete the newest `.jp2` before running it again: that file may be incomplete.",
             "",
             "```bash",
             "python3 ../backend/scripts/convert_tif_to_jp2.py /path/to/copy/of/scans",
@@ -1133,7 +1134,8 @@ def render_procedure_markdown(audit_report: AuditReport | None = None) -> str:
             "| `target_only` | Not in the legacy root, but the target has a file at this path. |",
             "| `external` | A `/media/` URL on another host. Not copied. |",
             "| `missing` | In neither root. Find the file or accept the gap in the run manifest. |",
-            "| `needs_conversion` | Only the `.tif` original exists while the row points at `.jp2`. Convert it, as above. |",
+            "| `needs_conversion` | Only the `.tif` original exists while the row points at `.jp2`. "
+            "Convert it, as above. |",
             "| `conflict` | The target, or a second legacy file for the same path, has different content. Nothing is "
             "copied. `--overwrite` replaces a different target file. |",
             "| `invalid`, `error` | Unsafe or unsupported path, or a read or write error; see `detail`. |",

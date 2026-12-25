@@ -36,12 +36,13 @@ Build a target URL using the same Postgres credentials as the backend Compose
 stack, then run the current backend migrations into the disposable database:
 
 ```bash
-export POSTGRES_PASSWORD="$(awk -F= '/POSTGRES_PASSWORD=/{print $2; exit}' "$BACKEND_REPO/compose.yaml)"
+export POSTGRES_PASSWORD="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$BACKEND_REPO/config/.env")"
 export TARGET_DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/${SMOKE_DB}"
 
 "$DOCKER_BIN" compose \
   --project-directory "$BACKEND_REPO" \
   -f "$BACKEND_REPO/compose.yaml" \
+  --env-file "$BACKEND_REPO/config/.env" \
   run --rm \
   -e DATABASE_URL="$TARGET_DATABASE_URL" \
   api python manage.py migrate --noinput
@@ -55,6 +56,7 @@ does not exist in the target:
 "$DOCKER_BIN" compose \
   --project-directory "$BACKEND_REPO" \
   -f "$BACKEND_REPO/compose.yaml" \
+  --env-file "$BACKEND_REPO/config/.env" \
   run --rm \
   -e DATABASE_URL="$TARGET_DATABASE_URL" \
   api python manage.py shell -c "from django.contrib.auth import get_user_model; User = get_user_model(); User.objects.get_or_create(username='legacy-import-author', defaults={'email': 'legacy-import-author@example.invalid', 'is_staff': True})"
