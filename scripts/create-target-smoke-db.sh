@@ -30,4 +30,4 @@ fi
 
 "${compose[@]}" exec -T postgres createdb -U postgres "$db_name"
 echo "Created target smoke database: $db_name"
-echo "Next: set TARGET_DATABASE_URL/DATABASE_URL for $db_name and run backend migrations before importing."
+echo "Next: set TARGET_DATABASE_URL for $db_name and run backend migrations before importing."
