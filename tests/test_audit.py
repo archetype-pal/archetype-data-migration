@@ -1111,6 +1111,7 @@ def test_allograph_mapping_does_not_allow_synthetic_placeholder_by_default():
 
 
 def test_database_urls_default_from_environment(monkeypatch):
+    monkeypatch.delenv("TARGET_DATABASE_NAME", raising=False)
     monkeypatch.delenv("LEGACY_DATABASE_URL", raising=False)
     monkeypatch.delenv("TARGET_DATABASE_URL", raising=False)
     monkeypatch.delenv("LEGACY_DATABASE_NAME", raising=False)

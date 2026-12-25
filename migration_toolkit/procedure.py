@@ -1116,8 +1116,8 @@ def render_procedure_markdown(audit_report: AuditReport | None = None) -> str:
             "",
             "The image server needs JPEG 2000 scans. When the legacy ones are TIFFs, convert a writable copy of them "
             "first, with the backend's script. It needs libvips and Pillow (`apt-get install libvips-tools "
-            "python3-pil`), keeps the TIFFs, writes each `.jp2` beside its TIFF, and skips those that already have one. "
-            "If it was interrupted, delete the newest `.jp2` before running it again: that file may be incomplete.",
+            "python3-pil`), keeps the TIFFs, writes each `.jp2` beside its TIFF, and skips those that already have one."
+            " If it was interrupted, delete the newest `.jp2` before running it again: that file may be incomplete.",
             "",
             "```bash",
             "python3 ../backend/scripts/convert_tif_to_jp2.py /path/to/copy/of/scans",

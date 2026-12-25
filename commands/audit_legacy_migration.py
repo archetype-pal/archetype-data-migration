@@ -36,8 +36,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-url",
         default=None,
         help=(
-            "Target PostgreSQL URL. Defaults to TARGET_DATABASE_URL, DATABASE_URL, or a compose-style "
-            "URL from TARGET_DATABASE_NAME/POSTGRES_DB and POSTGRES_* env."
+            "Target PostgreSQL URL. Defaults to TARGET_DATABASE_URL, or DATABASE_URL with its database "
+            "replaced by TARGET_DATABASE_NAME when set, or a compose-style URL from POSTGRES_* env."
         ),
     )
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format.")
