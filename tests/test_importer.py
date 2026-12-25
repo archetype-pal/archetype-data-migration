@@ -64,7 +64,6 @@ from migration_toolkit.importer import (
     repository_label,
     repository_type,
     resolve_publication_author_assignments,
-    restricted_image_profile,
     rewrite_legacy_publication_links,
     source_profile_blockers,
     source_profile_warnings,
@@ -706,24 +705,8 @@ def test_import_core_vocabularies_links_repositories_to_their_kept_place(monkeyp
     def fake_fetch_rows(_conn, query, _params=None):
         if "FROM digipal_repository" in query:
             return [
-                {
-                    "id": 4,
-                    "name": "British Library",
-                    "short_name": "BL",
-                    "url": "",
-                    "place": "London",
-                    "place_id": 12,
-                    "copyright_notice": "<p>© British Library Board</p>",
-                },
-                {
-                    "id": 5,
-                    "name": "Private owner",
-                    "short_name": "PO",
-                    "url": "",
-                    "place": None,
-                    "place_id": None,
-                    "copyright_notice": None,
-                },
+                {"id": 4, "name": "British Library", "short_name": "BL", "url": "", "place": "London", "place_id": 12},
+                {"id": 5, "name": "Private owner", "short_name": "PO", "url": "", "place": None, "place_id": None},
             ]
         return []
 
@@ -753,7 +736,6 @@ def test_import_core_vocabularies_links_repositories_to_their_kept_place(monkeyp
     repositories = inserted["manuscripts_repository"]
     assert [(row["id"], row["place_id"]) for row in repositories] == [(4, 12), (5, None)]
     assert all("place" not in row for row in repositories)
-    assert [row["attribution"] for row in repositories] == ["© British Library Board", ""]
 
 
 def test_import_core_vocabularies_adds_institutions_with_no_place_of_that_name(monkeypatch):
@@ -1662,13 +1644,16 @@ def test_source_profile_warnings_describe_unsupported_source_shapes():
             "samples": {},
         },
         "allograph_character_integrity": {"missing_character_count": 5, "sample": []},
+        "restricted_images": {"count": 21, "by_repository": []},
     }
 
     warnings = source_profile_warnings(profile)
 
-    assert len(warnings) == 7
+    assert any("source_profile.restricted_images: 21" in warning for warning in warnings)
+
+    assert len(warnings) == 8
     assert "text-only rows" in warnings[0]
-    assert "missing character links" in warnings[-1]
+    assert "missing character links" in warnings[-2]
 
 
 def test_source_profile_blockers_apply_to_selected_phases():
@@ -1732,8 +1717,10 @@ def test_source_profile_blockers_reject_invalid_historical_item_types_before_man
         },
         "historical_item_types": {"invalid_count": 1},
         "allograph_character_integrity": {"missing_character_count": 0, "sample": []},
+        "restricted_images": {"count": 0, "by_repository": []},
     }
 
+    assert not any("restricted_images" in warning for warning in source_profile_warnings(profile))
     assert source_profile_blockers(profile, ("symbols",)) == []
     blockers = source_profile_blockers(profile, ("manuscripts",))
     assert len(blockers) == 1
@@ -2714,10 +2701,3 @@ def test_texts_plan_warnings_count_the_text_and_copy_dates_left_empty():
         "Texts phase leaves 1 text dates empty because they are undated or have no readable years: Unknown",
         "Texts phase leaves 1 copy dates empty because they are undated or have no readable years: undated",
     ]
-
-
-def test_restricted_images_are_reported_as_a_warning(monkeypatch):
-    rows = [{"repository_id": 4, "repository": "BL", "permission": "private", "image_count": 2, "image_ids": "7,9"}]
-    monkeypatch.setattr("migration_toolkit.importer.fetch_rows", lambda *_args: rows)
-
-    assert restricted_image_profile(None) == {"count": 2, "by_repository": rows}

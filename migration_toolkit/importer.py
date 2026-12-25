@@ -273,6 +273,7 @@ CATALOGUE_NUMBER_POLICY_SKIP_UNSUPPORTED = "skip-unsupported"
 
 PHASE_ORDER: tuple[str, ...] = (
     "core_vocabularies",
+    "copyright_notices",
     "symbols",
     "manuscripts",
     "scribes_hands",
@@ -460,6 +461,8 @@ PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
         "manuscripts_bibliographicsource",
         "manuscripts_repository",
     ),
+    # Fills in repositories that have no notice, so it never requires empty tables.
+    "copyright_notices": (),
     "symbols": (
         "symbols_structure_character",
         "symbols_structure_allograph",
@@ -527,6 +530,9 @@ SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
         "manuscripts_itemformat": "SELECT count(*) FROM digipal_format",
         "manuscripts_bibliographicsource": "SELECT count(*) FROM digipal_source",
         "manuscripts_repository": "SELECT count(*) FROM digipal_repository",
+    },
+    "copyright_notices": {
+        "manuscripts_repository": "SELECT count(*) FROM digipal_repository WHERE copyright_notice <> ''",
     },
     "symbols": {
         "symbols_structure_character": "SELECT count(*) FROM digipal_character",
@@ -2931,7 +2937,6 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
           r.name,
           r.short_name,
           r.url,
-          r.copyright_notice,
           p.name AS place,
           (
             SELECT min(kept.id)
@@ -2947,7 +2952,6 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
     repositories = []
     for row in repository_rows:
         label = repository_label(int(row["id"]), row["name"], row["short_name"], mapping=ctx.source_mapping)
-        notice = copyright_notice(row["copyright_notice"])
         repositories.append(
             {
                 "id": row["id"],
@@ -2956,23 +2960,52 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
                 "place_id": row["place_id"],
                 "url": row["url"] or None,
                 "type": repository_type(row["place"]),
-                "attribution": notice.attribution,
-                "rights_statement": notice.rights_statement,
             }
         )
     rows_imported["manuscripts_repository"] = insert_rows(
         target_conn,
         """
-        INSERT INTO manuscripts_repository (
-          id, name, label, place_id, url, type, attribution, rights_statement
-        )
-        VALUES (
-          %(id)s, %(name)s, %(label)s, %(place_id)s, %(url)s, %(type)s, %(attribution)s, %(rights_statement)s
-        )
+        INSERT INTO manuscripts_repository (id, name, label, place_id, url, type)
+        VALUES (%(id)s, %(name)s, %(label)s, %(place_id)s, %(url)s, %(type)s)
         """,
         repositories,
     )
     return rows_imported
+
+
+def import_copyright_notices(ctx: ImportContext) -> dict[str, int]:
+    """Fill in the notice of each repository that has none, so a site imported before can get them too."""
+    notices = {
+        int(row["id"]): copyright_notice(row["copyright_notice"])
+        for row in fetch_rows(ctx.legacy_conn, "SELECT id, copyright_notice FROM digipal_repository ORDER BY id")
+    }
+    empty_ids = {
+        int(row["id"])
+        for row in fetch_rows(
+            ctx.target_conn, "SELECT id FROM manuscripts_repository WHERE attribution = '' AND rights_statement = ''"
+        )
+    }
+    rows = [
+        {"id": row_id, "attribution": notice.attribution, "rights_statement": notice.rights_statement}
+        for row_id, notice in notices.items()
+        if row_id in empty_ids and notice.attribution
+    ]
+    updated = insert_rows(
+        ctx.target_conn,
+        """
+        UPDATE manuscripts_repository
+        SET attribution = %(attribution)s, rights_statement = %(rights_statement)s
+        WHERE id = %(id)s
+        """,
+        rows,
+    )
+    ctx.phase_warnings.extend(
+        f"The copyright notice of repository {row['id']} linked to the legacy site; the words are kept, the address "
+        f"is not: {', '.join(notices[row['id']].dropped_links)}"
+        for row in rows
+        if notices[row["id"]].dropped_links
+    )
+    return {"manuscripts_repository": updated}
 
 
 def import_symbols(ctx: ImportContext) -> dict[str, int]:
@@ -4614,6 +4647,7 @@ def import_target_only(_ctx: ImportContext) -> dict[str, int]:
 
 PHASE_IMPORTERS = {
     "core_vocabularies": import_core_vocabularies,
+    "copyright_notices": import_copyright_notices,
     "symbols": import_symbols,
     "manuscripts": import_manuscripts,
     "scribes_hands": import_scribes_hands,

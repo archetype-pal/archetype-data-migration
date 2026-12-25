@@ -7,7 +7,8 @@ import re
 from typing import NamedTuple
 
 LICENCE_URL_RE = re.compile(
-    r"https?://(?:www\.)?(?:creativecommons\.org/(?:licenses|publicdomain)|rightsstatements\.org/(?:vocab|page))/\S+",
+    r"https?://(?:www\.)?(?:creativecommons\.org/(?:licenses|publicdomain)|rightsstatements\.org/(?:vocab|page))/"
+    r"[\w./?=&%#~-]+",
     re.IGNORECASE,
 )
 MAX_RIGHTS_STATEMENT_LENGTH = 200
@@ -18,8 +19,9 @@ IGNORED_TAGS = frozenset({"script", "style"})
 
 
 class CopyrightNotice(NamedTuple):
-    attribution: str
-    rights_statement: str
+    attribution: str = ""
+    rights_statement: str = ""
+    dropped_links: tuple[str, ...] = ()
 
 
 class _NoticeParser(HTMLParser):
@@ -27,6 +29,7 @@ class _NoticeParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.links: list[tuple[int, str]] = []
+        self.dropped_links: list[str] = []
         self.open_link: tuple[int, str] | None = None
         self.ignoring = 0
 
@@ -59,14 +62,19 @@ class _NoticeParser(HTMLParser):
             return
         start, href = self.open_link
         self.open_link = None
+        if not href.lower().startswith(("http://", "https://", "mailto:")):
+            # An address on the legacy site itself: no use to a reader of plain text.
+            if href and not href.startswith("#"):
+                self.dropped_links.append(href)
+            return
         address = href.removeprefix("mailto:")
-        if address and not address.startswith("#") and address not in "".join(self.parts[start:]):
+        if address not in "".join(self.parts[start:]):
             self.links.append((len(self.parts), address))
             self.parts.append(f" ({address})")
 
 
 def copyright_notice(html: str | None) -> CopyrightNotice:
-    """The notice as text, each link's address after its words, and the licence it names, if exactly one.
+    """The notice as text, each web or mail link's address after its words, and the licence it names, if exactly one.
 
     Only a Creative Commons or rightsstatements.org address counts as the licence: a link to the
     library's own site says nothing about what a reader may do.
@@ -77,7 +85,7 @@ def copyright_notice(html: str | None) -> CopyrightNotice:
     parser.close_link()
 
     text = "".join(parser.parts)
-    licences = {url.rstrip(".,;)") for url in LICENCE_URL_RE.findall(text)}
+    licences = {url.rstrip(".?") for url in LICENCE_URL_RE.findall(text)}
     licence = licences.pop() if len(licences) == 1 else ""
     if len(licence) > MAX_RIGHTS_STATEMENT_LENGTH:
         licence = ""
@@ -87,4 +95,4 @@ def copyright_notice(html: str | None) -> CopyrightNotice:
             if address == licence:
                 parser.parts[position] = ""
         text = "".join(parser.parts)
-    return CopyrightNotice(" ".join(text.split()), licence)
+    return CopyrightNotice(" ".join(text.split()), licence, tuple(parser.dropped_links))
