@@ -585,6 +585,15 @@ The Compose helper mounts these directories into the container, the legacy ones 
 
 Every kind is copied by default; repeat `--kind` to choose. Page scans can be very large: copy them apart, or leave them out when they are deployed another way. When the legacy image server had its own root, set `LEGACY_IMAGE_ROOT` too. Absolute URLs in the imported HTML count as local only for the `instance_hosts` of `--pages-config`; the others are `external`. If the manifest lists the legacy site's own host there, add it to `instance_hosts` to copy its files, and edit those URLs: they still point to the old site.
 
+The image server needs JPEG 2000 scans. When the legacy ones are TIFFs, convert a writable copy of them first, with the backend's script. It needs libvips (`apt-get install libvips-tools`), keeps the TIFFs, writes each `.jp2` beside its TIFF, and continues where it stopped when run again:
+
+```bash
+python3 ../backend/scripts/convert_tif_to_jp2.py /path/to/copy/of/scans
+export LEGACY_IMAGE_ROOT=/path/to/copy/of/scans
+```
+
+Leave out the scans of images that must stay private (`source_profile.restricted_images`): the target shows every image it has a file for.
+
 | Status | Meaning |
 | --- | --- |
 | `to_copy`, `copied` | Found in the legacy root; planned or copied. |
@@ -592,7 +601,7 @@ Every kind is copied by default; repeat `--kind` to choose. Page scans can be ve
 | `target_only` | Not in the legacy root, but the target has a file at this path. |
 | `external` | A `/media/` URL on another host. Not copied. |
 | `missing` | In neither root. Find the file or accept the gap in the run manifest. |
-| `needs_conversion` | Only the `.tif` original exists while the row points at `.jp2`. Convert it. |
+| `needs_conversion` | Only the `.tif` original exists while the row points at `.jp2`. Convert it, as above. |
 | `conflict` | The target, or a second legacy file for the same path, has different content. Nothing is copied. `--overwrite` replaces a different target file. |
 | `invalid`, `error` | Unsafe or unsupported path, or a read or write error; see `detail`. |
 
