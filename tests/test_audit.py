@@ -154,8 +154,8 @@ def test_value_audit_coverage_reports_active_field_checks():
 
     assert covered["historical_items"]["audited_fields"] == ["type"]
     assert covered["historical_items"]["check_keys"] == ["historical_item_types"]
-    assert covered["repositories"]["audited_fields"] == ["name", "label", "place", "url", "type"]
-    assert covered["repositories"]["check_keys"] == ["repository_fields"]
+    assert covered["repositories"]["audited_fields"][-2:] == ["attribution", "rights_statement"]
+    assert covered["repositories"]["check_keys"] == ["repository_fields", "repository_copyright_notices"]
     assert covered["current_items"]["audited_fields"] == ["repository_id", "shelfmark", "description"]
     assert covered["current_items"]["check_keys"] == ["current_item_fields"]
     assert covered["item_images"]["audited_fields"] == ["item_part_id", "image", "locus"]

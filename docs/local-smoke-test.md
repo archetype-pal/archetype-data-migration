@@ -136,6 +136,7 @@ DOCKER_BIN="$DOCKER_BIN" \
 Expected result:
 
 - `core_vocabularies`: `ok`
+- `copyright_notices`: `warn` when a notice links to the legacy site itself; the warning lists the links
 - `symbols`: `ok`
 - `manuscripts`: `ok`
 - `scribes_hands`: `ok`

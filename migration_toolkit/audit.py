@@ -19,6 +19,7 @@ from migration_toolkit.backend_contract import (
     BackendContractError,
     load_backend_contract,
 )
+from migration_toolkit.copyright_notices import copyright_notice
 from migration_toolkit.source_mapping import (
     BUILTIN_CHARACTER_TYPES,
     BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID,
@@ -1005,10 +1006,11 @@ VALUE_AUDIT_COVERAGE: tuple[ValueAuditCoverage, ...] = (
     ValueAuditCoverage(
         entity_key="repositories",
         target_table="manuscripts_repository",
-        audited_fields=("name", "label", "place", "url", "type"),
-        check_keys=("repository_fields",),
+        audited_fields=("name", "label", "place", "url", "type", "attribution", "rights_statement"),
+        check_keys=("repository_fields", "repository_copyright_notices"),
         coverage_type="row-value",
-        notes="Compares repository labels, linked place names, URLs, and derived type values by preserved id.",
+        notes="Compares repository labels, linked place names, URLs, derived type values, and copyright notices by "
+        "preserved id.",
     ),
     ValueAuditCoverage(
         entity_key="current_items",
@@ -1939,6 +1941,49 @@ def check_repository_fields(
         title="Repository fields",
         status="ok",
         summary=f"All {len(legacy_rows)} repository row(s) match the reviewed source projection.",
+    )
+
+
+def check_repository_copyright_notices(legacy_conn: Connection[Any], target_conn: Connection[Any]) -> CheckResult:
+    """A difference is a warning, not a failure: staff may edit notices, and older imports did not bring them."""
+    legacy = {
+        int(row["id"]): copyright_notice(row["copyright_notice"])
+        for row in _dict_rows(legacy_conn, "SELECT id, copyright_notice FROM digipal_repository ORDER BY id")
+    }
+    problems = []
+    for row in _dict_rows(
+        target_conn, "SELECT id, attribution, rights_statement FROM manuscripts_repository ORDER BY id"
+    ):
+        expected = legacy.get(int(row["id"]))
+        actual = (row["attribution"], row["rights_statement"])
+        if expected is None or not expected.attribution or actual == expected[:2]:
+            continue
+        problems.append(
+            {
+                "id": int(row["id"]),
+                "reason": "changed_notice" if any(actual) else "missing_notice",
+                "expected": expected[:2],
+                "actual": actual,
+            }
+        )
+    if problems:
+        missing = sum(problem["reason"] == "missing_notice" for problem in problems)
+        return CheckResult(
+            key="repository_copyright_notices",
+            title="Repository copyright notices",
+            status="warn",
+            summary=(
+                f"{len(problems)} repository notice(s) differ from the legacy ones. Missing: {missing} "
+                f"(--phase copyright_notices fills these in); changed: {len(problems) - missing}."
+            ),
+            details=problems,
+        )
+    notices = sum(bool(notice.attribution) for notice in legacy.values())
+    return CheckResult(
+        key="repository_copyright_notices",
+        title="Repository copyright notices",
+        status="ok",
+        summary=f"All {notices} legacy repository notice(s) match.",
     )
 
 
@@ -3149,6 +3194,7 @@ def run_audit(
             check_annotation_shape(legacy_conn, target_conn),
             check_legacy_text_exclusions(legacy_conn, target_conn),
             check_repository_fields(legacy_conn, target_conn, source_mapping),
+            check_repository_copyright_notices(legacy_conn, target_conn),
             check_current_item_fields(legacy_conn, target_conn),
             check_item_image_fields(legacy_conn, target_conn, source_mapping),
             check_item_part_historical_items(legacy_conn, target_conn, source_mapping),

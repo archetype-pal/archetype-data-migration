@@ -1644,13 +1644,16 @@ def test_source_profile_warnings_describe_unsupported_source_shapes():
             "samples": {},
         },
         "allograph_character_integrity": {"missing_character_count": 5, "sample": []},
+        "restricted_images": {"count": 21, "by_repository": []},
     }
 
     warnings = source_profile_warnings(profile)
 
-    assert len(warnings) == 7
+    assert any("source_profile.restricted_images: 21" in warning for warning in warnings)
+
+    assert len(warnings) == 8
     assert "text-only rows" in warnings[0]
-    assert "missing character links" in warnings[-1]
+    assert "missing character links" in warnings[-2]
 
 
 def test_source_profile_blockers_apply_to_selected_phases():
@@ -1714,8 +1717,10 @@ def test_source_profile_blockers_reject_invalid_historical_item_types_before_man
         },
         "historical_item_types": {"invalid_count": 1},
         "allograph_character_integrity": {"missing_character_count": 0, "sample": []},
+        "restricted_images": {"count": 0, "by_repository": []},
     }
 
+    assert not any("restricted_images" in warning for warning in source_profile_warnings(profile))
     assert source_profile_blockers(profile, ("symbols",)) == []
     blockers = source_profile_blockers(profile, ("manuscripts",))
     assert len(blockers) == 1

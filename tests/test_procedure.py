@@ -79,8 +79,8 @@ def test_procedure_cli_writes_guide_and_manifest(tmp_path):
 def test_every_importer_phase_has_a_procedure_phase_in_the_same_order():
     procedure_phases = [phase.key.split("_", 1)[1] for phase in MIGRATION_PHASES]
 
-    # The publications procedure phase describes publication_tags.
-    expected = [phase for phase in PHASE_ORDER if phase != "publication_tags"]
+    # The publications procedure phase describes publication_tags, and core_vocabularies describes copyright_notices.
+    expected = [phase for phase in PHASE_ORDER if phase not in {"publication_tags", "copyright_notices"}]
     assert [phase for phase in procedure_phases if phase in PHASE_ORDER] == expected
 
 

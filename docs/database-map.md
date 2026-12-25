@@ -169,7 +169,7 @@ erDiagram
 | Table | Purpose | Important fields / links |
 | --- | --- | --- |
 | `manuscripts_itemformat` | Controlled item format list. | `name` |
-| `manuscripts_repository` | Repository/library/person/online source. | `name`, `label`, `place_id`, `url`, `type` |
+| `manuscripts_repository` | Repository/library/person/online source. | `name`, `label`, `place_id`, `url`, `type`, `attribution`, `rights_statement` |
 | `manuscripts_bibliographicsource` | Catalogue/manuscript-description source. | `name`, `label` |
 | `manuscripts_currentitem` | Current physical holding. | `repository_id`, `shelfmark`, `description` |
 | `manuscripts_historicalitem` | Historical document/item. | `type`, `format_id`, `language`, `hair_type`, `date_id` |

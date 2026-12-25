@@ -44,6 +44,7 @@ from migration_toolkit.backend_contract import (
     load_backend_contract,
 )
 from migration_toolkit.carousel import CarouselImagePathError, CarouselTitleError, carousel_image_path, carousel_title
+from migration_toolkit.copyright_notices import copyright_notice
 from migration_toolkit.dates import (
     UNREAD,
     Current,
@@ -272,6 +273,7 @@ CATALOGUE_NUMBER_POLICY_SKIP_UNSUPPORTED = "skip-unsupported"
 
 PHASE_ORDER: tuple[str, ...] = (
     "core_vocabularies",
+    "copyright_notices",
     "symbols",
     "manuscripts",
     "scribes_hands",
@@ -330,6 +332,7 @@ REQUIRED_LEGACY_TABLES: set[str] = {
     "digipal_itempart",
     "digipal_itempartitem",
     "digipal_language",
+    "digipal_mediapermission",
     "digipal_ontograph",
     "digipal_ontographtype",
     "digipal_place",
@@ -458,6 +461,8 @@ PHASE_TARGET_TABLES: dict[str, tuple[str, ...]] = {
         "manuscripts_bibliographicsource",
         "manuscripts_repository",
     ),
+    # Fills in repositories that have no notice, so it never requires empty tables.
+    "copyright_notices": (),
     "symbols": (
         "symbols_structure_character",
         "symbols_structure_allograph",
@@ -525,6 +530,9 @@ SOURCE_COUNT_SQL: dict[str, dict[str, str]] = {
         "manuscripts_itemformat": "SELECT count(*) FROM digipal_format",
         "manuscripts_bibliographicsource": "SELECT count(*) FROM digipal_source",
         "manuscripts_repository": "SELECT count(*) FROM digipal_repository",
+    },
+    "copyright_notices": {
+        "manuscripts_repository": "SELECT count(*) FROM digipal_repository WHERE copyright_notice <> ''",
     },
     "symbols": {
         "symbols_structure_character": "SELECT count(*) FROM digipal_character",
@@ -2415,6 +2423,35 @@ def target_users_by_username(target_conn: Connection[Any], usernames: list[str])
     return {str(row["username"]): row for row in rows}
 
 
+def restricted_image_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
+    """Images the legacy site did not show in full to visitors: their own permission, or their repository's.
+
+    100 is private, 200 thumbnail only, 300 public; with neither set, the legacy site treated an image as private.
+    """
+    rows = fetch_rows(
+        legacy_conn,
+        """
+        SELECT
+          r.id AS repository_id,
+          r.name AS repository,
+          CASE WHEN coalesce(own.permission, inherited.permission, 100) <= 100
+               THEN 'private' ELSE 'thumbnail_only' END AS permission,
+          count(*) AS image_count,
+          string_agg(i.id::text, ',' ORDER BY i.id) AS image_ids
+        FROM digipal_image i
+        LEFT JOIN digipal_itempart ip ON ip.id = i.item_part_id
+        LEFT JOIN digipal_currentitem ci ON ci.id = ip.current_item_id
+        LEFT JOIN digipal_repository r ON r.id = ci.repository_id
+        LEFT JOIN digipal_mediapermission own ON own.id = i.media_permission_id
+        LEFT JOIN digipal_mediapermission inherited ON inherited.id = r.media_permission_id
+        WHERE coalesce(own.permission, inherited.permission, 100) < 300
+        GROUP BY 1, 2, 3
+        ORDER BY 1 NULLS LAST, 3
+        """,
+    )
+    return {"count": sum(int(row["image_count"]) for row in rows), "by_repository": rows}
+
+
 def build_source_profile(
     legacy_conn: Connection[Any],
     backend_contract: BackendContract,
@@ -2433,6 +2470,7 @@ def build_source_profile(
         "publication_statuses": publication_status_profile(legacy_conn),
         "carousel_image_paths": carousel_image_path_profile(legacy_conn),
         "carousel_titles": carousel_title_profile(legacy_conn),
+        "restricted_images": restricted_image_profile(legacy_conn),
     }
 
 
@@ -2555,6 +2593,12 @@ def source_profile_warnings(profile: dict[str, Any]) -> list[str]:
         warnings.append(
             "Legacy blog_blogpost contains published posts outside their publish or expiry window, imported as "
             f"Draft: {outside_window_publications}"
+        )
+    restricted_images = int(profile.get("restricted_images", {}).get("count", 0))
+    if restricted_images:
+        warnings.append(
+            "Images the legacy site did not show in full to visitors. The new site has no such setting and shows every "
+            f"image it has a file for; listed in source_profile.restricted_images: {restricted_images}"
         )
     return warnings
 
@@ -2927,6 +2971,48 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
         repositories,
     )
     return rows_imported
+
+
+def copyright_notice_writes(
+    legacy_conn: Connection[Any], target_conn: Connection[Any]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The notices of the repositories that have none in the target, and a warning for each link left out."""
+    empty_ids = {
+        int(row["id"])
+        for row in fetch_rows(
+            target_conn, "SELECT id FROM manuscripts_repository WHERE attribution = '' AND rights_statement = ''"
+        )
+    }
+    rows: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for legacy_row in fetch_rows(legacy_conn, "SELECT id, copyright_notice FROM digipal_repository ORDER BY id"):
+        row_id = int(legacy_row["id"])
+        notice = copyright_notice(legacy_row["copyright_notice"])
+        if row_id not in empty_ids or not notice.attribution:
+            continue
+        rows.append({"id": row_id, "attribution": notice.attribution, "rights_statement": notice.rights_statement})
+        if notice.dropped_links:
+            warnings.append(
+                f"The copyright notice of repository {row_id} linked to the legacy site; the words are kept, the "
+                f"address is not: {', '.join(notice.dropped_links)}"
+            )
+    return rows, warnings
+
+
+def import_copyright_notices(ctx: ImportContext) -> dict[str, int]:
+    """Fill in the notice of each repository that has none, so a site imported before can get them too."""
+    rows, warnings = copyright_notice_writes(ctx.legacy_conn, ctx.target_conn)
+    ctx.phase_warnings.extend(warnings)
+    updated = insert_rows(
+        ctx.target_conn,
+        """
+        UPDATE manuscripts_repository
+        SET attribution = %(attribution)s, rights_statement = %(rights_statement)s
+        WHERE id = %(id)s
+        """,
+        rows,
+    )
+    return {"manuscripts_repository": updated}
 
 
 def import_symbols(ctx: ImportContext) -> dict[str, int]:
@@ -4568,6 +4654,7 @@ def import_target_only(_ctx: ImportContext) -> dict[str, int]:
 
 PHASE_IMPORTERS = {
     "core_vocabularies": import_core_vocabularies,
+    "copyright_notices": import_copyright_notices,
     "symbols": import_symbols,
     "manuscripts": import_manuscripts,
     "scribes_hands": import_scribes_hands,
@@ -4818,6 +4905,11 @@ def run_import(options: ImportOptions) -> ImportReport:
                 else:
                     skipped["pages_page"] = len(pages_plan.skipped)
                     warnings.extend(pages_plan.warnings())
+            # With the core_vocabularies phase in the same dry run, the repositories are not in the target yet.
+            if phase == "copyright_notices" and not options.execute and "core_vocabularies" not in phases:
+                notice_rows, notice_warnings = copyright_notice_writes(legacy_conn, target_conn)
+                planned = {"manuscripts_repository": len(notice_rows)}
+                warnings.extend(notice_warnings)
             # With the publications phase in the same dry run, the posts are not in the target yet.
             if phase == "publication_tags" and not options.execute and "publications" not in phases:
                 warnings.extend(publication_tag_writes(legacy_conn, target_conn).warnings())
