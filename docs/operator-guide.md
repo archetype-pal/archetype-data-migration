@@ -86,7 +86,7 @@ Legacy `digipal_cataloguenumber` rows must point at an existing historical item 
 | `11_annotations` Annotations And Graph Details | Import image/text/editorial annotations and graph through tables after symbols, hands, and images. | digipal_annotation, digipal_graph, digipal_idiograph, digipal_graphcomponent, digipal_graphcomponent_features, digipal_graph_aspects | annotations_graph, annotations_graphcomponent, annotations_graphcomponent_features, annotations_graph_positions |
 | `12_publications` Publications And Carousel | Import public CMS records represented in the current application. | blog_blogpost, blog_blogpost_categories, django_content_type, generic_assignedkeyword, generic_keyword, digipal_carouselitem | publications_publication, publications_publication_keywords, publications_carouselitem |
 | `13_pages` Pages And Menu Headings | Map the legacy Mezzanine page tree onto current menu headings, pages, and menu-bar order. | pages_page, pages_richtextpage | pages_menuheading, pages_page, common_appsettings |
-| `14_target_only` Target-Only Current Data | Handle current-only tables without inventing unsupported legacy source mappings. | current-system sources only | common_appsettings, common_editevent, common_sitelabel, manuscripts_historicalitemdateassessment, manuscripts_statustransition, publications_event, publications_partner, worksets_workset |
+| `14_target_only` Target-Only Current Data | Handle current-only tables without inventing unsupported legacy source mappings. | current-system sources only | common_appsettings, common_editevent, common_sitelabel, manuscripts_statustransition, publications_event, publications_partner, worksets_workset |
 | `15_final_validation` Final Validation | Prove the imported target is internally consistent and application-ready. | all mapped legacy tables | all target domain tables |
 | `16_cutover` Deployment Cutover | Promote the validated target database as a deliberate deployment operation. | validated target database | production target database |
 
@@ -397,7 +397,6 @@ Importer contract:
 - Document publications_partner as intentionally not imported until product decides whether footer logos are rebuilt manually or mapped from the legacy footerlogos fragment.
 - Treat publications_event as target-only current-system data while the current Events UI is unused; do not map legacy event pages into it.
 - Do not derive edit events, status transitions, worksets, partners, or events from legacy source data without a product decision.
-- Create historical item date assessments only from approved current target metadata.
 - Record skipped target-only tables in the manifest.
 
 Validation:
