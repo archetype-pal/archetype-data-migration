@@ -596,17 +596,6 @@ ENTITY_MAPPINGS: tuple[EntityMapping, ...] = (
         legacy_count_sql="SELECT 0",
     ),
     EntityMapping(
-        key="historical_item_date_assessments",
-        title="Historical item date assessments",
-        legacy_table=None,
-        target_table="manuscripts_historicalitemdateassessment",
-        category="manuscripts",
-        strategy="target-only derived metadata",
-        notes="Current per-item date assessment metadata; created from current target date metadata.",
-        strict_ids=False,
-        legacy_count_sql="SELECT 0",
-    ),
-    EntityMapping(
         key="historical_item_probable_dates",
         title="Historical item probable dates",
         legacy_table="digipal_historicalitemdate",

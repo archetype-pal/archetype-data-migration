@@ -631,7 +631,6 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
             "common_appsettings",
             "common_editevent",
             "common_sitelabel",
-            "manuscripts_historicalitemdateassessment",
             "manuscripts_statustransition",
             "publications_event",
             "publications_partner",
@@ -646,7 +645,6 @@ MIGRATION_PHASES: tuple[MigrationPhase, ...] = (
             "do not map legacy event pages into it.",
             "Do not derive edit events, status transitions, worksets, partners, or events from legacy source "
             "data without a product decision.",
-            "Create historical item date assessments only from approved current target metadata.",
             "Record skipped target-only tables in the manifest.",
         ),
         validation=(

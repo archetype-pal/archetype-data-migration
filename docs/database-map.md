@@ -61,7 +61,6 @@ These are exact counts from the inspected target database at inspection time.
 | `manuscripts_cataloguenumber` | 1414 |
 | `manuscripts_currentitem` | 718 |
 | `manuscripts_historicalitem` | 713 |
-| `manuscripts_historicalitemdateassessment` | 22 |
 | `manuscripts_historicalitemdescription` | 703 |
 | `manuscripts_imagetext` | 899 |
 | `manuscripts_itemformat` | 20 |
@@ -99,7 +98,6 @@ These are exact counts from the inspected target database at inspection time.
 ```mermaid
 erDiagram
   common_date ||--o{ manuscripts_historicalitem : dates
-  common_date ||--o{ manuscripts_historicalitemdateassessment : assesses
   common_date ||--o{ scribes_scribe : periods
   common_date ||--o{ scribes_hand : dates
   common_place ||--o{ scribes_hand : places
@@ -112,7 +110,6 @@ erDiagram
   manuscripts_bibliographicsource ||--o{ manuscripts_historicalitemdescription : sources
   manuscripts_bibliographicsource ||--o{ manuscripts_cataloguenumber : catalogues
   manuscripts_historicalitem ||--o{ manuscripts_historicalitemdescription : descriptions
-  manuscripts_historicalitem ||--o{ manuscripts_historicalitemdateassessment : date_assessments
   manuscripts_historicalitem ||--o{ manuscripts_cataloguenumber : catalogue_numbers
   manuscripts_historicalitem ||--o{ manuscripts_historicalitemorigin : origins
   common_place ||--o{ manuscripts_historicalitemorigin : origins
@@ -173,7 +170,6 @@ erDiagram
 | `manuscripts_bibliographicsource` | Catalogue/manuscript-description source. | `name`, `label` |
 | `manuscripts_currentitem` | Current physical holding. | `repository_id`, `shelfmark`, `description` |
 | `manuscripts_historicalitem` | Historical document/item. | `type`, `format_id`, `language`, `hair_type`, `date_id` |
-| `manuscripts_historicalitemdateassessment` | Current per-item date assessment metadata. | `historical_item_id`, `date_id`, `probable_text_date`, `dating_notes` |
 | `manuscripts_historicalitemdescription` | Source-backed description of a historical item. | `historical_item_id`, `source_id`, `content` |
 | `manuscripts_itempart` | Part of a historical item, optionally located in a current item. | `historical_item_id`, `current_item_id`, `current_item_locus`, `custom_label` |
 | `manuscripts_cataloguenumber` | Catalogue identifier for a historical item. | `historical_item_id`, `catalogue_id`, `number`, `url` |
@@ -257,7 +253,6 @@ migrated database has no accounts.
 | `unique_allograph_position` | One position per allograph in `symbols_structure_allographposition`. |
 | `unique_graph_component` | One component per graph in `annotations_graphcomponent`. |
 | `imagetext_one_per_kind_per_image` | One `Transcription` and one `Translation` per image. |
-| `historical_item_date_assessment_unique` | One date assessment per historical item/date pair. |
 | `graph_editorial_or_required_allograph_hand` | `editorial` and `text` graphs may omit `allograph`/`hand`; image glyph graphs require both. |
 | `worksets_workset_public_id_key` | Workset citable UUIDs are unique. |
 

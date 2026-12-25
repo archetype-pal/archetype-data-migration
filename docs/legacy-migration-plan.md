@@ -48,8 +48,6 @@ The current target is clearly a selective migration, not a full clone:
   entities were migrated.
 - New current-only workflow and product tables exist in the target:
   `common_editevent`, `manuscripts_statustransition`, and `worksets_workset`.
-- Current-only derived metadata exists for date assessments in
-  `manuscripts_historicalitemdateassessment`.
 - Many legacy support tables were intentionally retired: request logs,
   revisions, South migration history, old page/forms/twitter/gallery tables,
   permissions, ratings, and empty legacy vocabularies.
@@ -74,7 +72,6 @@ The current target is clearly a selective migration, not a full clone:
 | `digipal_repository` | `manuscripts_repository` | Id-preserved; `place_id` is the legacy place, through the merged place ids; type is still derived from the place name. Blank labels need explicit fallbacks. The `copyright_notices` phase turns `copyright_notice` into `attribution` and `rights_statement`. |
 | `digipal_currentitem` | `manuscripts_currentitem` | Id-preserved; shelfmarks/descriptions transformed. |
 | `digipal_historicalitem` | `manuscripts_historicalitem` | Id-preserved; language/hair lookups flattened; the date and dating notes come from the dates phase. `type` must use current backend choices (`agreement`, `charter`, `letter`); unsupported legacy types such as Brieve, Settlement, and Notification block import until an explicit mapping or source correction is approved. |
-| target date metadata | `manuscripts_historicalitemdateassessment` | Target-only derived metadata, currently 22 rows. |
 | `digipal_dateevidence` item rows plus `digipal_historicalitemdate` | `manuscripts_historicalitemprobabledate` | Dates phase, fill only. An item's date is its first firm evidence date, else the legacy free text date, else its first linked date that is neither doubtful nor an addition. Its other evidence dates and linked dates that are not additions become probable dates; evidence texts, flags and additions go into its dating notes. |
 | `digipal_description` | `manuscripts_historicalitemdescription` | Id-preserved; `description` becomes `content`. |
 | `digipal_cataloguenumber` | `manuscripts_cataloguenumber` | Id-preserved; `source_id` becomes `catalogue_id`. |
@@ -328,8 +325,6 @@ These target structures are valid target data but not legacy imports:
 - `common_sitelabel`: 22 rows in the current snapshot. Treat as
   current-system UI label seed data. The migration audit checks expected label
   keys, but does not map these values from legacy content or settings.
-- `manuscripts_historicalitemdateassessment`: 22 rows in the current snapshot,
-  generated from current target date metadata.
 - `manuscripts_statustransition`: 0 rows in the current snapshot.
 - `publications_event`: 0 rows in the current snapshot. Treat as target-only
   current-system data while the current Events UI is unused. Legacy event pages
