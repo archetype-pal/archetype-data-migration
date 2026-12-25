@@ -61,6 +61,7 @@ These are exact counts from the inspected target database at inspection time.
 | `manuscripts_cataloguenumber` | 1414 |
 | `manuscripts_currentitem` | 718 |
 | `manuscripts_historicalitem` | 713 |
+| `manuscripts_historicalitemdateassessment` | 22 |
 | `manuscripts_historicalitemdescription` | 703 |
 | `manuscripts_imagetext` | 899 |
 | `manuscripts_itemformat` | 20 |
