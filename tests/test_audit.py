@@ -154,7 +154,15 @@ def test_value_audit_coverage_reports_active_field_checks():
 
     assert covered["historical_items"]["audited_fields"] == ["type"]
     assert covered["historical_items"]["check_keys"] == ["historical_item_types"]
-    assert covered["repositories"]["audited_fields"] == ["name", "label", "place", "url", "type"]
+    assert covered["repositories"]["audited_fields"] == [
+        "name",
+        "label",
+        "place",
+        "url",
+        "type",
+        "attribution",
+        "rights_statement",
+    ]
     assert covered["repositories"]["check_keys"] == ["repository_fields"]
     assert covered["current_items"]["audited_fields"] == ["repository_id", "shelfmark", "description"]
     assert covered["current_items"]["check_keys"] == ["current_item_fields"]
@@ -262,6 +270,7 @@ def test_check_repository_fields_passes_reviewed_source_projection(monkeypatch):
             "short_name": "BL",
             "place": "London",
             "url": "https://www.bl.uk",
+            "copyright_notice": "<p>© British Library Board</p>",
         },
         {
             "id": 2,
@@ -293,6 +302,8 @@ def test_check_repository_fields_passes_reviewed_source_projection(monkeypatch):
             "place": "London",
             "url": "https://www.bl.uk",
             "type": "library",
+            "attribution": "© British Library Board",
+            "rights_statement": "",
         },
         {
             "id": 2,
@@ -301,6 +312,8 @@ def test_check_repository_fields_passes_reviewed_source_projection(monkeypatch):
             "place": "unknown",
             "url": None,
             "type": None,
+            "attribution": "",
+            "rights_statement": "",
         },
         {
             "id": 3,
@@ -309,6 +322,8 @@ def test_check_repository_fields_passes_reviewed_source_projection(monkeypatch):
             "place": "Unknown",
             "url": None,
             "type": None,
+            "attribution": "",
+            "rights_statement": "",
         },
         {
             "id": 100,
@@ -317,6 +332,8 @@ def test_check_repository_fields_passes_reviewed_source_projection(monkeypatch):
             "place": "",
             "url": None,
             "type": None,
+            "attribution": "",
+            "rights_statement": "",
         },
     ]
     rows = iter((legacy_rows, target_rows))
@@ -346,6 +363,8 @@ def test_check_repository_fields_rejects_wrong_values_and_unexpected_rows(monkey
             "place": "London",
             "url": "https://www.bl.uk",
             "type": None,
+            "attribution": "",
+            "rights_statement": "",
         },
         {
             "id": 2,
@@ -354,6 +373,8 @@ def test_check_repository_fields_rejects_wrong_values_and_unexpected_rows(monkey
             "place": "",
             "url": None,
             "type": None,
+            "attribution": "",
+            "rights_statement": "",
         },
     ]
     rows = iter((legacy_rows, target_rows))
@@ -389,6 +410,8 @@ def test_check_repository_fields_rejects_wrong_values_and_unexpected_rows(monkey
                 "place": "",
                 "url": None,
                 "type": None,
+                "attribution": "",
+                "rights_statement": "",
             },
         },
     ]

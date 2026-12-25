@@ -19,6 +19,7 @@ from migration_toolkit.backend_contract import (
     BackendContractError,
     load_backend_contract,
 )
+from migration_toolkit.copyright_notices import copyright_notice
 from migration_toolkit.source_mapping import (
     BUILTIN_CHARACTER_TYPES,
     BUILTIN_REPOSITORY_LABEL_FALLBACKS_BY_ID,
@@ -1005,10 +1006,11 @@ VALUE_AUDIT_COVERAGE: tuple[ValueAuditCoverage, ...] = (
     ValueAuditCoverage(
         entity_key="repositories",
         target_table="manuscripts_repository",
-        audited_fields=("name", "label", "place", "url", "type"),
+        audited_fields=("name", "label", "place", "url", "type", "attribution", "rights_statement"),
         check_keys=("repository_fields",),
         coverage_type="row-value",
-        notes="Compares repository labels, linked place names, URLs, and derived type values by preserved id.",
+        notes="Compares repository labels, linked place names, URLs, derived type values, and copyright notices by "
+        "preserved id.",
     ),
     ValueAuditCoverage(
         entity_key="current_items",
@@ -1832,12 +1834,15 @@ def _audited_repository_row(
         default=f"repo-{repository_id}",
     )
     place = _audit_truncate(legacy_row.get("place") or "", 150)
+    notice = copyright_notice(legacy_row.get("copyright_notice"))
     return {
         "name": _audit_truncate(legacy_row.get("name") or label, 100),
         "label": label,
         "place": place,
         "url": legacy_row.get("url") or None,
         "type": "library" if place and place.lower() != "unknown" else None,
+        "attribution": notice.attribution,
+        "rights_statement": notice.rights_statement,
     }
 
 
@@ -1847,7 +1852,7 @@ def check_repository_fields(
     legacy_rows = _dict_rows(
         legacy_conn,
         """
-        SELECT r.id, r.name, r.short_name, r.url, kept.name AS place
+        SELECT r.id, r.name, r.short_name, r.url, r.copyright_notice, kept.name AS place
         FROM digipal_repository r
         LEFT JOIN digipal_place kept ON kept.id = (
           SELECT min(candidate.id)
@@ -1861,7 +1866,8 @@ def check_repository_fields(
     target_rows = _dict_rows(
         target_conn,
         """
-        SELECT r.id, r.name, r.label, coalesce(p.name, '') AS place, r.url, r.type
+        SELECT r.id, r.name, r.label, coalesce(p.name, '') AS place, r.url, r.type,
+               r.attribution, r.rights_statement
         FROM manuscripts_repository r
         LEFT JOIN common_place p ON p.id = r.place_id
         ORDER BY r.id
@@ -1886,6 +1892,8 @@ def check_repository_fields(
             "place": target_row.get("place"),
             "url": target_row.get("url"),
             "type": target_row.get("type"),
+            "attribution": target_row.get("attribution"),
+            "rights_statement": target_row.get("rights_statement"),
         }
         for field_name, expected_value in expected.items():
             actual_value = actual[field_name]
@@ -1913,6 +1921,8 @@ def check_repository_fields(
                     "place": target_row.get("place"),
                     "url": target_row.get("url"),
                     "type": target_row.get("type"),
+                    "attribution": target_row.get("attribution"),
+                    "rights_statement": target_row.get("rights_statement"),
                 },
             }
         )

@@ -157,6 +157,8 @@ Importer contract:
 - Block the import when two place names are the same, ignoring case, in their first 150 characters but differ after them, because names are cut to 150 characters; list them in source_profile.place_list.
 - Apply repository label/type/place transformations explicitly.
 - Link each repository to its place, through the merged place ids.
+- Import each repository's copyright notice as text, with the address of each link; a Creative Commons or rightsstatements.org address goes into rights_statement.
+- List the images the legacy site did not show in full to visitors in source_profile.restricted_images; the target shows every image it has a file for, so decide on them before copying image files.
 - Add each institution used as a scriptorium, or by an origin without a place, that has no place of the same name to the place list after the legacy place ids, and list them in source_profile.place_list.
 
 Validation:

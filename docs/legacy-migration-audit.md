@@ -20,7 +20,7 @@ application public tables and 0 operator helper tables.
 
 | Entity | Target table | Audited fields | Checks | Coverage type |
 | --- | --- | --- | --- | --- |
-| `repositories` | `manuscripts_repository` | `name, label, place, url, type` | `repository_fields` | row-value |
+| `repositories` | `manuscripts_repository` | `name, label, place, url, type, attribution, rights_statement` | `repository_fields` | row-value |
 | `current_items` | `manuscripts_currentitem` | `repository_id, shelfmark, description` | `current_item_fields` | row-value |
 | `historical_items` | `manuscripts_historicalitem` | `type` | `historical_item_types` | row-value |
 | `item_images` | `manuscripts_itemimage` | `item_part_id, image, locus` | `item_image_fields` | row-value |

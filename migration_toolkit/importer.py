@@ -44,6 +44,7 @@ from migration_toolkit.backend_contract import (
     load_backend_contract,
 )
 from migration_toolkit.carousel import CarouselImagePathError, CarouselTitleError, carousel_image_path, carousel_title
+from migration_toolkit.copyright_notices import copyright_notice
 from migration_toolkit.dates import (
     UNREAD,
     Current,
@@ -330,6 +331,7 @@ REQUIRED_LEGACY_TABLES: set[str] = {
     "digipal_itempart",
     "digipal_itempartitem",
     "digipal_language",
+    "digipal_mediapermission",
     "digipal_ontograph",
     "digipal_ontographtype",
     "digipal_place",
@@ -2415,6 +2417,35 @@ def target_users_by_username(target_conn: Connection[Any], usernames: list[str])
     return {str(row["username"]): row for row in rows}
 
 
+def restricted_image_profile(legacy_conn: Connection[Any]) -> dict[str, Any]:
+    """Images the legacy site did not show in full to visitors: their own permission, or their repository's.
+
+    100 is private, 200 thumbnail only, 300 public; with neither set, the legacy site treated an image as private.
+    """
+    rows = fetch_rows(
+        legacy_conn,
+        """
+        SELECT
+          r.id AS repository_id,
+          r.name AS repository,
+          CASE WHEN coalesce(own.permission, inherited.permission, 100) <= 100
+               THEN 'private' ELSE 'thumbnail_only' END AS permission,
+          count(*) AS image_count,
+          string_agg(i.id::text, ',' ORDER BY i.id) AS image_ids
+        FROM digipal_image i
+        LEFT JOIN digipal_itempart ip ON ip.id = i.item_part_id
+        LEFT JOIN digipal_currentitem ci ON ci.id = ip.current_item_id
+        LEFT JOIN digipal_repository r ON r.id = ci.repository_id
+        LEFT JOIN digipal_mediapermission own ON own.id = i.media_permission_id
+        LEFT JOIN digipal_mediapermission inherited ON inherited.id = r.media_permission_id
+        WHERE coalesce(own.permission, inherited.permission, 100) < 300
+        GROUP BY 1, 2, 3
+        ORDER BY 1 NULLS LAST, 3
+        """,
+    )
+    return {"count": sum(int(row["image_count"]) for row in rows), "by_repository": rows}
+
+
 def build_source_profile(
     legacy_conn: Connection[Any],
     backend_contract: BackendContract,
@@ -2433,6 +2464,7 @@ def build_source_profile(
         "publication_statuses": publication_status_profile(legacy_conn),
         "carousel_image_paths": carousel_image_path_profile(legacy_conn),
         "carousel_titles": carousel_title_profile(legacy_conn),
+        "restricted_images": restricted_image_profile(legacy_conn),
     }
 
 
@@ -2555,6 +2587,12 @@ def source_profile_warnings(profile: dict[str, Any]) -> list[str]:
         warnings.append(
             "Legacy blog_blogpost contains published posts outside their publish or expiry window, imported as "
             f"Draft: {outside_window_publications}"
+        )
+    restricted_images = int(profile.get("restricted_images", {}).get("count", 0))
+    if restricted_images:
+        warnings.append(
+            "Images the legacy site did not show in full to visitors. The new site has no such setting and shows every "
+            f"image it has a file for; listed in source_profile.restricted_images: {restricted_images}"
         )
     return warnings
 
@@ -2893,6 +2931,7 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
           r.name,
           r.short_name,
           r.url,
+          r.copyright_notice,
           p.name AS place,
           (
             SELECT min(kept.id)
@@ -2908,6 +2947,7 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
     repositories = []
     for row in repository_rows:
         label = repository_label(int(row["id"]), row["name"], row["short_name"], mapping=ctx.source_mapping)
+        notice = copyright_notice(row["copyright_notice"])
         repositories.append(
             {
                 "id": row["id"],
@@ -2916,13 +2956,19 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
                 "place_id": row["place_id"],
                 "url": row["url"] or None,
                 "type": repository_type(row["place"]),
+                "attribution": notice.attribution,
+                "rights_statement": notice.rights_statement,
             }
         )
     rows_imported["manuscripts_repository"] = insert_rows(
         target_conn,
         """
-        INSERT INTO manuscripts_repository (id, name, label, place_id, url, type)
-        VALUES (%(id)s, %(name)s, %(label)s, %(place_id)s, %(url)s, %(type)s)
+        INSERT INTO manuscripts_repository (
+          id, name, label, place_id, url, type, attribution, rights_statement
+        )
+        VALUES (
+          %(id)s, %(name)s, %(label)s, %(place_id)s, %(url)s, %(type)s, %(attribution)s, %(rights_statement)s
+        )
         """,
         repositories,
     )
