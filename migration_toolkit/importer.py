@@ -2973,23 +2973,36 @@ def import_core_vocabularies(ctx: ImportContext) -> dict[str, int]:
     return rows_imported
 
 
-def import_copyright_notices(ctx: ImportContext) -> dict[str, int]:
-    """Fill in the notice of each repository that has none, so a site imported before can get them too."""
-    notices = {
-        int(row["id"]): copyright_notice(row["copyright_notice"])
-        for row in fetch_rows(ctx.legacy_conn, "SELECT id, copyright_notice FROM digipal_repository ORDER BY id")
-    }
+def copyright_notice_writes(
+    legacy_conn: Connection[Any], target_conn: Connection[Any]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The notices of the repositories that have none in the target, and a warning for each link left out."""
     empty_ids = {
         int(row["id"])
         for row in fetch_rows(
-            ctx.target_conn, "SELECT id FROM manuscripts_repository WHERE attribution = '' AND rights_statement = ''"
+            target_conn, "SELECT id FROM manuscripts_repository WHERE attribution = '' AND rights_statement = ''"
         )
     }
-    rows = [
-        {"id": row_id, "attribution": notice.attribution, "rights_statement": notice.rights_statement}
-        for row_id, notice in notices.items()
-        if row_id in empty_ids and notice.attribution
-    ]
+    rows: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for legacy_row in fetch_rows(legacy_conn, "SELECT id, copyright_notice FROM digipal_repository ORDER BY id"):
+        row_id = int(legacy_row["id"])
+        notice = copyright_notice(legacy_row["copyright_notice"])
+        if row_id not in empty_ids or not notice.attribution:
+            continue
+        rows.append({"id": row_id, "attribution": notice.attribution, "rights_statement": notice.rights_statement})
+        if notice.dropped_links:
+            warnings.append(
+                f"The copyright notice of repository {row_id} linked to the legacy site; the words are kept, the "
+                f"address is not: {', '.join(notice.dropped_links)}"
+            )
+    return rows, warnings
+
+
+def import_copyright_notices(ctx: ImportContext) -> dict[str, int]:
+    """Fill in the notice of each repository that has none, so a site imported before can get them too."""
+    rows, warnings = copyright_notice_writes(ctx.legacy_conn, ctx.target_conn)
+    ctx.phase_warnings.extend(warnings)
     updated = insert_rows(
         ctx.target_conn,
         """
@@ -2998,12 +3011,6 @@ def import_copyright_notices(ctx: ImportContext) -> dict[str, int]:
         WHERE id = %(id)s
         """,
         rows,
-    )
-    ctx.phase_warnings.extend(
-        f"The copyright notice of repository {row['id']} linked to the legacy site; the words are kept, the address "
-        f"is not: {', '.join(notices[row['id']].dropped_links)}"
-        for row in rows
-        if notices[row["id"]].dropped_links
     )
     return {"manuscripts_repository": updated}
 
@@ -4898,6 +4905,11 @@ def run_import(options: ImportOptions) -> ImportReport:
                 else:
                     skipped["pages_page"] = len(pages_plan.skipped)
                     warnings.extend(pages_plan.warnings())
+            # With the core_vocabularies phase in the same dry run, the repositories are not in the target yet.
+            if phase == "copyright_notices" and not options.execute and "core_vocabularies" not in phases:
+                notice_rows, notice_warnings = copyright_notice_writes(legacy_conn, target_conn)
+                planned = {"manuscripts_repository": len(notice_rows)}
+                warnings.extend(notice_warnings)
             # With the publications phase in the same dry run, the posts are not in the target yet.
             if phase == "publication_tags" and not options.execute and "publications" not in phases:
                 warnings.extend(publication_tag_writes(legacy_conn, target_conn).warnings())

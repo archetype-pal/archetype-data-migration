@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -8,9 +9,12 @@ from migration_toolkit.importer import (
     PHASE_IMPORTERS,
     PHASE_ORDER,
     PHASE_TARGET_TABLES,
+    ImportOptions,
     import_copyright_notices,
     restricted_image_profile,
+    run_import,
 )
+from migration_toolkit.source_mapping import DEFAULT_SOURCE_MAPPING
 
 CC = "https://creativecommons.org/licenses/by-nc/4.0/"
 
@@ -40,6 +44,7 @@ CC = "https://creativecommons.org/licenses/by-nc/4.0/"
         (f'<a href="{CC}">CC BY-NC</a>: ask first', "CC BY-NC: ask first", CC),
         (f'<a href="{CC}">CC BY-NC</a><sup>1</sup>', "CC BY-NC1", CC),
         ('See <a href="/about/copyright/">our policy</a>', "See our policy", ""),
+        ('<a href="//creativecommons.org/licenses/by-nc/4.0/">CC BY-NC</a>', "CC BY-NC", CC),
         ('<a href="https://www.nls.uk/">Unclosed', "Unclosed (https://www.nls.uk/)", ""),
     ],
 )
@@ -88,6 +93,38 @@ def test_the_phase_fills_only_repositories_without_a_notice(monkeypatch):
     assert len(ctx.phase_warnings) == 1
     assert "repository 1" in ctx.phase_warnings[0]
     assert "/terms/" in ctx.phase_warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("phases", "planned", "warnings"),
+    [(("copyright_notices",), 1, ["dropped"]), (("core_vocabularies", "copyright_notices"), 9, [])],
+)
+def test_a_dry_run_previews_the_notices_once_the_repositories_are_there(monkeypatch, phases, planned, warnings):
+    names = iter(["legacy", "target"])
+    stubs = {
+        "psycopg": SimpleNamespace(connect=lambda _url: nullcontext(SimpleNamespace(autocommit=False))),
+        "configure_read_only_session": lambda _conn: None,
+        "database_name": lambda _conn: next(names),
+        "require_tables": lambda *_args, **_kwargs: None,
+        "load_backend_contract": lambda _root: SimpleNamespace(to_dict=dict),
+        "load_source_mapping": lambda _path: DEFAULT_SOURCE_MAPPING,
+        "build_source_profile": lambda *_args: {},
+        "source_profile_warnings": lambda _profile: [],
+        "source_profile_blockers": lambda *_args, **_kwargs: [],
+        "target_domain_counts": lambda _conn: {},
+        "phase_plan_counts": lambda *_args, **_kwargs: {"manuscripts_repository": 9},
+        "copyright_notice_writes": lambda *_args: ([{"id": 1}], ["dropped"]),
+    }
+    for name, stub in stubs.items():
+        monkeypatch.setattr(f"migration_toolkit.importer.{name}", stub)
+
+    report = run_import(
+        ImportOptions(legacy_url="postgresql://legacy", target_url="postgresql://target", phases=phases)
+    )
+
+    result = next(phase for phase in report.phases if phase.key == "copyright_notices")
+    assert result.rows_planned == {"manuscripts_repository": planned}
+    assert result.warnings == warnings
 
 
 @pytest.mark.parametrize(

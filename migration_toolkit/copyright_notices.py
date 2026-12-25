@@ -62,6 +62,8 @@ class _NoticeParser(HTMLParser):
             return
         start, href = self.open_link
         self.open_link = None
+        if href.startswith("//"):
+            href = f"https:{href}"
         if not href.lower().startswith(("http://", "https://", "mailto:")):
             # An address on the legacy site itself: no use to a reader of plain text.
             if href and not href.startswith("#"):
